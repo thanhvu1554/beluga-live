@@ -444,6 +444,12 @@ fn qkey(q: &QRec) -> (String, String) {
     (norm(&q.section), q.n.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect())
 }
 
+/// The same printed question: same number, and the same section unless one of the two readings has none.
+fn same_question(a: &QRec, b: &QRec) -> bool {
+    let (ka, kb) = (qkey(a), qkey(b));
+    ka.1 == kb.1 && (ka.0 == kb.0 || ka.0.is_empty() || kb.0.is_empty())
+}
+
 /// Page readings (unit order; `None` = page failed) → records. A page without a header continues the
 /// document of the page before it; the same question at the border of two pages (overlapping photos)
 /// is kept once, with the longer text.
@@ -451,6 +457,7 @@ pub fn stitch(units: &[PageUnit], outs: &[Option<pages::PageOut>], run: u32) -> 
     let mut rec = Records { run, ..Default::default() };
     let mut per_file: HashMap<String, usize> = HashMap::new();
     let mut prev: Option<usize> = None;
+    let mut prev_secs: Vec<SecRec> = Vec::new();
     for (u, out) in units.iter().zip(outs) {
         let Some(p) = out else {
             prev = None;
@@ -500,10 +507,28 @@ pub fn stitch(units: &[PageUnit], outs: &[Option<pages::PageOut>], run: u32) -> 
         });
         let sid = rec.sources[si].id.clone();
         let before = rec.questions.len();
-        for (j, q) in p.questions.iter().enumerate() {
+        let mut qs = p.questions.clone();
+        if joined.is_some() {
+            if let Some(t) = rec.questions.iter().rposition(|x| x.src == sid) {
+                // The part's heading is on an earlier page: its questions carry no section here.
+                let (sec, num) = (rec.questions[t].section.clone(), pages::base_num(&rec.questions[t].n));
+                // A heading printed after the last question of the page before names the next part.
+                let next = prev_secs.iter().rev().map(|x| x.label.as_str()).find(|l| !l.is_empty() && norm(l) != norm(&sec)).map(str::to_string);
+                pages::inherit_sections(&mut qs, &sec, num, next.as_deref());
+                // The choices of the question cut by the page border arrive as a "question" of their own.
+                if qs.first().is_some_and(|f| pages::is_orphan_options(f, &rec.questions[t])) {
+                    let o = qs.remove(0);
+                    let prev = &mut rec.questions[t];
+                    prev.text = format!("{} {}", prev.text.trim_end(), o.text.trim());
+                    prev.has_figure |= o.has_figure;
+                    prev.file = file.clone();
+                }
+            }
+        }
+        for (j, q) in qs.iter().enumerate() {
             // Border dedupe: the first items of a continuing page against the last items before it.
             if joined.is_some() && j < 2 {
-                let tail = rec.questions[..before].iter().rposition(|x| x.src == sid && qkey(x) == qkey(q));
+                let tail = rec.questions[..before].iter().rposition(|x| x.src == sid && same_question(x, q));
                 if let Some(t) = tail.filter(|t| before - t <= 3) {
                     if q.text.chars().count() > rec.questions[t].text.chars().count() {
                         rec.questions[t].text = q.text.clone();
@@ -519,6 +544,7 @@ pub fn stitch(units: &[PageUnit], outs: &[Option<pages::PageOut>], run: u32) -> 
             rec.questions.push(q);
         }
         prev = Some(si);
+        prev_secs = p.doc.sections.clone();
     }
     rec
 }
@@ -957,6 +983,76 @@ mod tests {
         assert_eq!(r.sources.len(), 2);
         assert_eq!(r.sources[1].id, "p3#1");
     }
+
+    fn qs(sec: &str, n: &str, text: &str) -> QRec {
+        QRec { section: sec.into(), ..q(n, text) }
+    }
+
+    /// Reduced from a real DeepSeek Flash run on `de1_p1` / `de1_p2`: question 6 is cut by the page border.
+    /// Page 1 reads its stem ("sec": "I"); page 2 shows the whole question but no section heading, so the
+    /// model writes `"sec": ""` on every question. Border dedupe used to compare sections, kept the cut
+    /// question 6 (no choices) and added the full one as an extra question.
+    #[test]
+    fn stitch_keeps_one_question_across_the_border_when_the_next_page_has_no_section_label() {
+        let u = vec![unit(0, "p1"), unit(1, "p2")];
+        let o = vec![
+            Some(page(
+                "ĐỀ ÔN TẬP KIỂM TRA GIỮA HỌC KÌ I",
+                vec![
+                    qs("I", "5", r"Trục căn thức ở mẫu của $\frac{2}{\sqrt{5}-1}$ ta được A. $\frac{\sqrt{5}+1}{2}$ B. $\sqrt{5}-1$ C. $\frac{\sqrt{5}-1}{2}$ D. $2\sqrt{5}+2$"),
+                    qs("I", "6", "Căn bậc ba của $-27$ là"),
+                ],
+            )),
+            Some(PageOut {
+                continues: true,
+                ..page(
+                    "",
+                    vec![
+                        qs("", "6", r"Căn bậc ba của $-27$ là A. $3$ B. $-3$ C. $\pm 3$ D. không tồn tại"),
+                        qs("", "7", "Cặp số nào sau đây là nghiệm của phương trình $2x - y = 3$? A. $(1;1)$ B. $(2;-1)$ C. $(2;1)$ D. $(0;3)$"),
+                        qs("", "12", r"Cho $\alpha$ là góc nhọn và $\cos \alpha = \frac{1}{2}$. Số đo góc $\alpha$ là A. $30^\circ$ B. $45^\circ$ C. $60^\circ$ D. $90^\circ$"),
+                        qs("II", "1a", "Cho biểu thức $A$. Tính giá trị"),
+                        qs("", "1b", "Rút gọn biểu thức $A$"),
+                    ],
+                )
+            }),
+        ];
+        let r = stitch(&u, &o, 1);
+        let got: Vec<(&str, &str)> = r.questions.iter().map(|x| (x.section.as_str(), x.n.as_str())).collect();
+        assert_eq!(got, [("I", "5"), ("I", "6"), ("I", "7"), ("I", "12"), ("II", "1a"), ("II", "1b")]);
+        let six = &r.questions[1];
+        assert!(six.text.contains(r"C. $\pm 3$") && six.text.contains("không tồn tại"), "{}", six.text);
+        assert_eq!(six.file, "p2");
+    }
+
+    /// `de2.pdf` read page by page: page 1 ends with the heading "PHẦN II" (no question under it yet), page 2
+    /// starts with its questions and no section label.
+    #[test]
+    fn stitch_gives_the_next_part_to_a_page_that_restarts_numbering() {
+        let sec = |l: &str| SecRec { label: l.into(), ..Default::default() };
+        let u = vec![unit(0, "p1"), unit(1, "p2")];
+        let mut p1 = page("ĐỀ KIỂM TRA", vec![qs("I", "11", "a A. $1$ B. $2$"), qs("I", "12", "b A. $1$ B. $2$")]);
+        p1.doc.sections = vec![sec("I"), sec("II")];
+        let p2 = PageOut { continues: true, ..page("", vec![qs("", "1a", "Tính"), qs("", "1b", "Rút gọn"), qs("", "2", "Giải")]) };
+        let r = stitch(&u, &[Some(p1), Some(p2)], 1);
+        let got: Vec<(&str, &str)> = r.questions.iter().map(|x| (x.section.as_str(), x.n.as_str())).collect();
+        assert_eq!(got, [("I", "11"), ("I", "12"), ("II", "1a"), ("II", "1b"), ("II", "2")]);
+    }
+
+    #[test]
+    fn stitch_folds_choices_that_arrive_as_their_own_question() {
+        let u = vec![unit(0, "p1"), unit(1, "p2")];
+        let o = vec![
+            Some(page("Đề", vec![qs("I", "5", "Tính $1+1$ A. $1$ B. $2$ C. $3$ D. $4$"), qs("I", "6", "Căn bậc ba của $-27$ là A. $3$ B. $-3$")])),
+            Some(PageOut { continues: true, ..page("", vec![qs("", "", r"C. $\pm 3$ D. không tồn tại"), qs("", "7", "Câu bảy")]) }),
+        ];
+        let r = stitch(&u, &o, 1);
+        let ns: Vec<&str> = r.questions.iter().map(|x| x.n.as_str()).collect();
+        assert_eq!(ns, ["5", "6", "7"]);
+        assert_eq!(r.questions[1].text, r"Căn bậc ba của $-27$ là A. $3$ B. $-3$ C. $\pm 3$ D. không tồn tại");
+        assert_eq!(r.questions[2].section, "I");
+    }
+
 
     #[test]
     fn combine_replaces_reuploaded_files_and_same_bytes() {
