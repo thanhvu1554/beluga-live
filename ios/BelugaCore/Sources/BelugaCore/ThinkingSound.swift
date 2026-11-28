@@ -73,7 +73,8 @@ public enum ThinkingSound {
         for i in 0..<n {
             let t = Double(i) / sampleRate
             let swell = 0.5 + 0.5 * breath(at: t)
-            out[i] = pad[i] * swell + (air[i] - mean) * scale * 0.5 * swell * swell
+            let breathOfAir: Double = (air[i] - mean) * scale * 0.5 * swell * swell
+            out[i] = pad[i] * swell + breathOfAir
         }
         return normalized(out, peak: peak)
     }
@@ -93,10 +94,11 @@ public enum ThinkingSound {
             let attack = 0.5 - 0.5 * cos(Double.pi * min(1, t / 0.006))
             let release = min(1, Double(n - 1 - i) / tail)
             let fold = 0.5 - 0.5 * cos(Double.pi * release)
-            let body = sin(2 * .pi * f * t) * exp(-t / 0.12)
-                + 0.28 * sin(2 * .pi * 2 * f * t) * exp(-t / 0.055)
-                + 0.10 * sin(2 * .pi * 3 * f * t) * exp(-t / 0.03)
-            out[i] = body * attack * fold
+            let w = 2 * Double.pi * f * t
+            let fundamental: Double = sin(w) * exp(-t / 0.12)
+            let octave: Double = 0.28 * sin(2 * w) * exp(-t / 0.055)
+            let twelfth: Double = 0.10 * sin(3 * w) * exp(-t / 0.03)
+            out[i] = (fundamental + octave + twelfth) * attack * fold
         }
         return normalized(out, peak: peak)
     }
