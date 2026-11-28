@@ -1236,7 +1236,7 @@ fn clean_reason(s: &str) -> String {
 /// What the tutor reads when the phone could not take the picture.
 pub fn photo_error_text(reason: &str) -> String {
     format!(
-        "Điện thoại không chụp được ảnh (lý do: {reason}). Cậu chưa nhìn thấy gì cả: nói thẳng với học sinh là tớ chưa nhìn được,          nhờ bạn ấy mở camera hoặc đính kèm ảnh vào tin nhắn. Không đoán nội dung và không gọi lại capture_photo cho tới khi bạn ấy nói đã sửa."
+        "Điện thoại không chụp được ảnh (lý do: {reason}). Cậu chưa nhìn thấy gì cả: nói thẳng với học sinh là tớ chưa nhìn được, nhờ bạn ấy mở camera hoặc đính kèm ảnh vào tin nhắn. Không đoán nội dung và không gọi lại capture_photo cho tới khi bạn ấy nói đã sửa."
     )
 }
 
