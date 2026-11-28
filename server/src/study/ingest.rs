@@ -78,6 +78,9 @@ pub struct IngestOptions {
     pub max_tokens_merge: u32,
     pub page_timeout_secs: u64,
     pub merge_timeout_secs: u64,
+    /// Test hook (`BELUGA_FORCE_ESCALATE=1,3`, 0-based page units): these pages are sent to the escalation
+    /// model even when the cheap reading looks fine, to exercise the escalation path for real.
+    pub force_escalate: Vec<usize>,
 }
 
 pub const HAIKU: &str = "anthropic/claude-haiku-5.5";
@@ -101,6 +104,7 @@ impl Default for IngestOptions {
             max_tokens_merge: 12_000,
             page_timeout_secs: 90,
             merge_timeout_secs: 150,
+            force_escalate: Vec::new(),
         }
     }
 }
@@ -780,6 +784,7 @@ async fn run_inner(
             max_tokens: opts.max_tokens_extract,
             timeout_secs: opts.page_timeout_secs,
             subject: input.subject.clone(),
+            force_escalate: opts.force_escalate.clone(),
         },
         cache_dir: ingest_dir.join("pages"),
         ctx: ctx.clone(),

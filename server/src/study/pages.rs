@@ -465,6 +465,8 @@ pub struct ReadOptions {
     pub max_tokens: u32,
     pub timeout_secs: u64,
     pub subject: String,
+    /// Units (0-based) that go to the stronger model whatever the first reading looks like (test hook).
+    pub force_escalate: Vec<usize>,
 }
 
 /// Models that read PDF files natively (through OpenRouter).
@@ -591,13 +593,15 @@ impl Reader {
             Err(CallError::Cancelled) => return Err(CallError::Cancelled),
             Err(CallError::Failed(m)) => Err(m),
         };
+        let forced = self.opts.force_escalate.contains(&u.index) && strong.is_some();
         if let Ok(g) = &first {
-            if g.issues.is_empty() {
+            if g.issues.is_empty() && !forced {
                 let g = first.unwrap();
                 return Ok(PageResult { out: Some(g.out), model: primary, issues: vec![], cached: g.cached, escalated: false, error: None });
             }
         }
         let why = match &first {
+            Ok(g) if forced && g.issues.is_empty() => "ép đọc lại để thử".to_string(),
             Ok(g) => g.issues.join("; "),
             Err(_) => "đọc lỗi".to_string(),
         };

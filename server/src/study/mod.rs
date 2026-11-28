@@ -36,7 +36,7 @@
 //! (`anthropic/claude-haiku-5.5`, `none` = never), `BELUGA_ESCALATE_EFFORT` (`none`), `BELUGA_PDF_MODEL`
 //! (escalation model), `BELUGA_MERGE_MODEL` (`deepseek-flash`), `BELUGA_MERGE_EFFORT` (`none`),
 //! `BELUGA_EXAM_MODEL` (`anthropic/claude-haiku-5.5`), `BELUGA_EXAM_EFFORT` (`high`),
-//! `BELUGA_INGEST_CONCURRENCY` (8), `BELUGA_DEEPSEEK_PRICE` (`in,cached,out` USD per million).
+//! `BELUGA_INGEST_CONCURRENCY` (8), `BELUGA_FORCE_ESCALATE` (test hook: 0-based pages sent to the escalation model), `BELUGA_DEEPSEEK_PRICE` (`in,cached,out` USD per million).
 
 pub mod exam;
 pub mod harness;
@@ -148,6 +148,7 @@ impl StudyConfig {
             c.ingest.merge_model = m;
         }
         c.ingest.merge_effort = effort("BELUGA_MERGE_EFFORT", "none");
+        c.ingest.force_escalate = get("BELUGA_FORCE_ESCALATE").map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()).unwrap_or_default();
         if let Some(n) = get("BELUGA_INGEST_CONCURRENCY").and_then(|v| v.parse().ok()) {
             c.ingest.concurrency = n;
         }
