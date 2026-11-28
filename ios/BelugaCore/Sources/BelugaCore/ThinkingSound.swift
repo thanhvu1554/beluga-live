@@ -35,7 +35,7 @@ public enum ThinkingSound {
     /// the middle (a slow shimmer that follows the glow), over a breath of low-passed air. Every partial has a whole
     /// number of cycles in the loop and the air is filtered around the loop's seam, so the end meets the start
     /// without a click. The swell is 0.5 -> 1 -> 0.5 over the loop: the glow's shape, the glow's depth.
-    public static func renderBed(sampleRate: Double = 44_100, peak: Float = bedPeak) -> [Float] {
+    public static func renderBed(sampleRate: Double = 44_100, peak: Float = ThinkingSound.bedPeak) -> [Float] {
         let n = Int((breathPeriod * sampleRate).rounded())
         guard n > 0 else { return [] }
         // (cycles in the loop, weight, phase): cycles / 2.4 s = 195.8, 196.3 / 293.8, 294.2 / 392.1, 392.5 Hz.
@@ -82,7 +82,7 @@ public enum ThinkingSound {
 
     /// A short soft bell: D6 with a quiet octave and a trace of the twelfth, a 6 ms raised-cosine attack (it starts
     /// at exactly zero), a 120 ms decay, and the last 30 ms folded down so it ends at exactly zero.
-    public static func renderTing(sampleRate: Double = 44_100, peak: Float = tingPeak) -> [Float] {
+    public static func renderTing(sampleRate: Double = 44_100, peak: Float = ThinkingSound.tingPeak) -> [Float] {
         let n = Int((0.55 * sampleRate).rounded())
         guard n > 1 else { return [] }
         let f = 1174.66

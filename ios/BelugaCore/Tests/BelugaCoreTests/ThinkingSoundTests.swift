@@ -134,7 +134,7 @@ import Testing
         let bed = ThinkingSound.renderBed(sampleRate: 44_100)
         #expect(bed.count == 105_840)
         #expect(bed.allSatisfy { $0.isFinite })
-        let peak = bed.map(abs).max() ?? 0
+        let peak = bed.map { abs($0) }.max() ?? 0
         #expect(abs(peak - ThinkingSound.bedPeak) < 1e-6)
         #expect(peak < 0.08)
         // Not a hiss and not silence: the average level is a clear fraction of the peak.
@@ -180,7 +180,7 @@ import Testing
         #expect(ting.first == 0)
         #expect(ting.last == 0)
         #expect(ting.allSatisfy { $0.isFinite })
-        let peak = ting.map(abs).max() ?? 0
+        let peak = ting.map { abs($0) }.max() ?? 0
         #expect(abs(peak - ThinkingSound.tingPeak) < 1e-6)
         // No sample-to-sample jump anywhere: the biggest step is a small part of the peak.
         var biggest: Float = 0
@@ -192,7 +192,7 @@ import Testing
         let sr = 44_100.0
         let ting = ThinkingSound.renderTing(sampleRate: sr)
         func peak(_ from: Double, _ to: Double) -> Float {
-            ting[Int(from * sr)..<Int(to * sr)].map(abs).max() ?? 0
+            ting[Int(from * sr)..<Int(to * sr)].map { abs($0) }.max() ?? 0
         }
         // The body is in the first moments and the tail is nearly gone before the end.
         #expect(peak(0, 0.05) > peak(0.3, 0.4) * 4)
