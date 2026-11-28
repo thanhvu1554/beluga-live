@@ -321,9 +321,59 @@ leo thang không tốn gì khi không có trang bị cờ (0/24 trang ở bench 
 PDF duy nhất (DeepSeek không nhận PDF); gộp bằng Haiku hỏng 2/3 lần nên số thời gian đẹp của `hybrid` là giả. Cái giá: gộp Flash
 chậm hơn (20–46 s), thời gian cả job 30–55 s. Ghi đè bằng `BELUGA_MERGE_MODEL`.
 
-Chưa làm/chưa chắc: leo thang chưa từng bật trong bench (không trang nào bị cờ), nên chất lượng nhánh leo thang chỉ có test giả;
-bộ `pdf` (`de2.pdf`, đường Haiku đọc PDF) không chạy lần này; Flash gộp đôi khi trả JSON hỏng ở lần đầu (chưa xem toàn văn, chỉ
-400 ký tự đầu trong log); lỗi I.6 của Flash chưa sửa. Tiền API đợt này khoảng 0,10 USD (OpenRouter + DeepSeek).
+Lúc đó còn nợ: leo thang chưa từng bật trong bench (0/24 trang bị cờ); bộ `pdf` chưa chạy; Flash gộp đôi khi trả JSON hỏng ở
+lần đầu (log chỉ có 400 ký tự đầu); lỗi I.6 của Flash. Tiền API đợt đó khoảng 0,10 USD (OpenRouter + DeepSeek). Cả bốn việc đã
+làm ở đoạn dưới.
+
+**Sửa nạp đề sau bench (28/11/2026, nhánh `v3-ingest-fix`)**: bốn việc nợ ở trên, đo lại bằng chính bench đó.
+
+- **I.6 của Flash: nguyên nhân không phải "phương án tách thành câu thừa" mà là chỗ ghép hai trang.** Câu 6 nằm ngay mép trang 1 và
+  trang 2 (hai ảnh chụp chồng nhau). Trang 1 chỉ thấy đề cắt cụt "Căn bậc ba của $-27$ là" (`sec:"I"`, không phương án); trang 2
+  thấy nguyên câu nhưng không có dòng tiêu đề phần, nên Flash ghi `sec:""` cho mọi câu của trang đó. Khử trùng ở mép (`stitch`) so
+  cả `sec` ("I" khác ""), nên giữ câu cắt cụt (chấm thành I.6, mất `\pm 3` và "không tồn tại") và thêm câu đầy đủ thành câu thừa;
+  các câu 7–12 cũng mất phần nên cấu trúc đề đọc sai. Không lúc nào cũng dính: chạy lại hôm nay với mã cũ, 2 trong 5 lần Flash dính
+  (khi trang 1 bỏ luôn câu cắt cụt thì không lỗi). Sửa bằng xử lý sau (không đổi prompt, cache trang vẫn dùng): câu của trang tiếp
+  nối kế thừa `sec` của tài liệu (khi đánh số bắt đầu lại thì lấy đầu mục in ở cuối trang trước, ví dụ "PHẦN II" ở cuối trang 1 của
+  `de2.pdf`), so khớp ở mép chấp nhận `sec` rỗng, và "câu" chỉ gồm phương án ("A. … D. …" hoặc "C. … D. …" nối tiếp, số câu rỗng hay
+  trùng câu trước) được nối lại vào câu trước, trong trang lẫn qua mép trang (phòng đúng dạng lỗi NOTES từng đoán; heuristic này chưa
+  thấy xảy ra thật). Test `stitch_keeps_one_question_across_the_border_when_the_next_page_has_no_section_label` dựng từ đầu ra thật.
+- **JSON gộp hỏng ở lần đầu.** `call_json` giờ ghi nguyên văn trả lời bị từ chối vào
+  `data/folders/<folderId>/ingest/debug/<tag>-<ms>-a<lần>-<mã>.txt` (không in ra stdout). Bắt được hai mẫu thật, đều `finish=stop`:
+  (1) Flash đếm sai ngoặc ở chỗ đóng chương: viết `]}]},` thay vì `]}]}]},`, nên các chương sau nằm trong `topics` của chương 1 và
+  văn bản thiếu `]}` ở cuối (5757 ký tự); (2) `{"id":"","","title":…}`, một chuỗi rỗng thừa ở vị trí khóa, ngoặc vẫn cân (15552 ký
+  tự). Sửa: `parse_json_loose` đóng ngoặc còn mở ở cuối (không đoán khi ngoặc đóng lệch loại hoặc cụt giữa chuỗi) và bỏ `""` thừa ở
+  vị trí khóa (chỉ chuỗi rỗng, không mất dữ liệu); khâu gộp nhấc object có `topics` mà không có `forms` về mức chương
+  (`hoist_chapters`) trước khi kiểm và áp dụng. Hai test dùng mẫu thật đã cắt gọn. Tần suất: với mã mới, khoảng 6 trong 53 lần gọi
+  gộp trả JSON hỏng ở lần đầu (cả hai mẫu trên và dạng thiếu ngoặc lặp lại); mẫu (1) và (2) giờ qua ngay lần đầu, nên không còn
+  tốn lần thử lại. Các lỗi khác (ví dụ cụt vì hết token) vẫn đi đường thử lại cũ.
+- **Bộ `pdf` (`de2.pdf`, 2 trang, Haiku đọc PDF) đã chạy.** Bộ này chưa có đáp án nên bench báo "0/0, 20 câu thừa"; đã viết đáp án
+  20 câu từ `de2.html` (`hard_pages.py` + `ground_truth.json`). Kết quả (2 lần chạy với hai bản mã gần giống nhau): 20/20 câu khớp, 0
+  thừa, công thức 30/30, tiếng Việt 29/29, loại câu 18/20 (Haiku gán "short" cho 1a, 1b của phần tự luận; chưa sửa), 14,0–18,7 s,
+  0,0028–0,0033 USD, 0/1 trang leo thang (Haiku vốn là mô hình đọc PDF). Lần đầu `sec` của cả phần tự luận bị rỗng vì "PHẦN II" ở
+  cuối trang 1 không kèm câu nào; đã sửa bằng việc kế thừa đầu mục nói ở trên.
+- **Leo thang chạy thật một lần.** `BELUGA_FORCE_ESCALATE=1,3` (số thứ tự trang 0, bench: `--force-escalate 1`) ép các trang đó sang
+  mô hình leo thang dù Flash đọc sạch. Chạy bộ `all` với `--force-escalate 1` (trang `de1_p2`): ghi chú "chưa chắc (ép đọc lại để
+  thử), đọc lại bằng Haiku", Haiku đọc 7 câu trong 7,0 s, 0,0010 USD, lưu cache trang đúng khóa Haiku; cả 7 câu của Haiku vào
+  `records.json` (câu 6 đủ phương án, `sec` "I" kế thừa) và qua gộp; chấm 71/71, 0 thừa, công thức 125/125, tiếng Việt 95/96 (một lần
+  Flash đọc "mangan" ở `hard_chem` A.3 thay vì "manganese"), 33,6 s, 0,0045 USD. Mới thử một trang một lần; nhánh sau cổng "lệch số
+  câu giữa hai trang" vẫn chỉ có test giả.
+
+Bench `all`, cấu hình `default` (Flash đọc / Haiku leo thang / Flash gộp), 3 lần, thư mục mới mỗi lần, mã sau khi sửa
+(trung bình, min–max trong ngoặc):
+
+| Cấu hình | Đọc / leo thang / gộp | Câu khớp | Thừa | Loại câu | Công thức | Tiếng Việt | Leo thang | Gộp lỗi | Thời gian | Tiền |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **`default` sau sửa** | Flash / Haiku / Flash | 71/71 | 0 | 100% | 125/125 | 96/96 | 0/24 trang | 0/3 | 31,6 s (30,8–32,2) | 0,0036 USD (0,0035–0,0037) |
+
+Cùng bộ, lượt chạy ngay trước đó, trên mã chưa có bước bỏ chuỗi rỗng thừa (3 lần, một lần gộp phải thử lại vì mẫu 2): 71/71, 0 thừa, công thức 125/125, tiếng
+Việt 96/96, thời gian 29,8–55,5 s. Đọc trang 7,9–8,4 s, gộp 22–25 s khi gộp qua ngay lần đầu.
+
+Tiền API thật cho cả đợt sửa này (59 lần chạy bench, nhiều lần chỉ để bắt mẫu lỗi và đo tần suất): khoảng 0,12 USD theo số bench tự
+cộng (OpenRouter + DeepSeek; không đối chiếu với trang tính tiền của nhà cung cấp). Chưa làm: đo lại chất lượng đọc ảnh thật của
+điện thoại (mọi trang đều là ảnh dựng từ HTML), nạp qua WebSocket với PDF, nạp lần hai gộp vào kiến thức cũ bằng bench. Rủi ro còn
+lại: bước đóng ngoặc cũng áp dụng cho trả lời đọc trang (đã có kiểm cục bộ phía sau); loại câu "short" sai ở phần tự luận của PDF
+chưa có luật sửa; kế thừa `sec` đoán theo số thứ tự câu, sai nếu trang tiếp nối đổi phần mà không in đầu mục và không bắt đầu lại
+từ số nhỏ hơn.
 
 **Đã xong và đã kiểm chứng**
 - Parser dòng bài giảng streaming (`src/parser.rs`): đủ quy tắc PROTOCOL mục 2, 19 test (mảnh cắt giữa dòng/JSON/UTF-8, CRLF, LaTeX có dấu gạch chéo ngược kép, `@show` trước `@step`, dòng `@` hỏng, bỏ sau `@ask`, cắt câu >220).

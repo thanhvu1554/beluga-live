@@ -372,13 +372,10 @@ fn norm_n(n: &str) -> String {
 
 fn norm_sec(s: &str) -> String {
     let u = s.to_uppercase().replace("PHẦN", " ").replace("PHAN", " ");
-    for tok in u.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()) {
-        if ["I", "II", "III", "IV", "V", "VI", "A", "B", "C", "D"].contains(&tok) || tok.chars().all(|c| c.is_ascii_digit()) {
-            return tok.to_string();
-        }
-        break;
+    match u.split(|c: char| !c.is_alphanumeric()).find(|t| !t.is_empty()) {
+        Some(tok) if ["I", "II", "III", "IV", "V", "VI", "A", "B", "C", "D"].contains(&tok) || tok.chars().all(|c| c.is_ascii_digit()) => tok.to_string(),
+        _ => String::new(),
     }
-    String::new()
 }
 
 // ---------------------------------------------------------------- scoring
