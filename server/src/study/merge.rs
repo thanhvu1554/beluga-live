@@ -267,8 +267,36 @@ pub fn merge_prompt(subject: &str, goal: Option<&str>, tree: &Tree, open: &[Raw]
     p
 }
 
+/// A chapter the model nested inside the previous chapter's `topics` (it lost count of the closing
+/// brackets: `…]}]},{"title":"Chương 2","topics":[…` closes the topic but not the chapter) has `topics` and
+/// no `forms`. Such objects go back to the chapter level, in order, so the tree reads as intended.
+pub fn hoist_chapters(v: &Value) -> Value {
+    fn push(c: &Value, out: &mut Vec<Value>) {
+        let mut ch = c.clone();
+        let mut moved = Vec::new();
+        if let Some(ts) = c["topics"].as_array() {
+            let (keep, lifted): (Vec<Value>, Vec<Value>) = ts.iter().cloned().partition(|t| t.get("topics").is_none() || t.get("forms").is_some());
+            if !lifted.is_empty() {
+                ch["topics"] = Value::Array(keep);
+                moved = lifted;
+            }
+        }
+        out.push(ch);
+        for m in &moved {
+            push(m, out);
+        }
+    }
+    let Some(cs) = v["chapters"].as_array() else { return v.clone() };
+    let mut chapters = Vec::new();
+    for c in cs {
+        push(c, &mut chapters);
+    }
+    json!({ "chapters": chapters })
+}
+
 /// At least half of the open raws must be placed for a reply to count.
 pub fn check_merge(v: &Value, open: &[Raw]) -> Result<(), String> {
+    let v = &hoist_chapters(v);
     let ids: HashSet<&str> = open.iter().map(|r| r.id.as_str()).collect();
     let chapters = v["chapters"].as_array().ok_or("thiếu chapters")?;
     let used = chapters
@@ -287,6 +315,7 @@ pub fn check_merge(v: &Value, open: &[Raw]) -> Result<(), String> {
 /// Apply the model's tree to `tree`: existing nodes by id (or same title), new ones get fresh ids and
 /// go after the item the model listed before them. Open raws the model skipped are placed by title.
 pub fn apply_merge(tree: &mut Tree, v: &Value, open: &[Raw], assign: &mut Assign) {
+    let v = &hoist_chapters(v);
     let raw_by_id: HashMap<&str, &Raw> = open.iter().map(|r| (r.id.as_str(), r)).collect();
     let mut done: HashSet<String> = HashSet::new();
     let mut c_anchor: Option<usize> = None;
@@ -664,6 +693,35 @@ mod tests {
     fn q(src: &str, sec: &str, kind: &str, ch: &str, tp: &str, fm: &str) -> QRec {
         QRec { src: src.into(), section: sec.into(), kind: kind.into(), level: "th".into(), chapter: ch.into(), topic: tp.into(), form: fm.into(),
             text: "Câu hỏi đủ dài để làm ví dụ".into(), n: "1".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_chapter_nested_in_the_previous_chapter_is_lifted_back() {
+        // Trimmed from a real DeepSeek Flash merge reply that did not parse (finish=stop, 5757 chars):
+        // after the last form of chapter 1 the model wrote `]}]},` instead of `]}]}]},`, so "Căn bậc ba"
+        // and the next chapter ended up inside chapter 1's topics, and the text ends with `]}` missing.
+        let real = r#"{"chapters":[{"id":"","title":"Căn bậc hai. Căn bậc ba","topics":[{"id":"","title":"Căn bậc hai số học và căn thức bậc hai","summary":"Khái niệm căn bậc hai số học và điều kiện xác định của căn thức.","forms":[{"id":"","title":"Tính căn bậc hai số học của một số","method":"1. Xác định số không âm $a$. 2. Tìm số $x\\ge 0$ sao cho $x^2=a$. 3. Kết luận $\\sqrt{a}=x$ (chỉ lấy giá trị không âm).","raw":["r1"]}]},{"id":"","title":"Căn bậc ba","topics":[{"id":"","title":"Căn bậc ba","summary":"Khái niệm và tính căn bậc ba của một số.","forms":[{"id":"","title":"Tính căn bậc ba của một số","method":"1. Tìm số $x$ sao cho $x^3=a$. 2. Kết luận $\\sqrt[3]{a}=x$ (duy nhất).","raw":["r6"]}]}]},{"id":"","title":"Hệ hai phương trình bậc nhất hai ẩn","topics":[{"id":"","title":"Phương trình bậc nhất hai ẩn","summary":"Khái niệm nghiệm của phương trình bậc nhất hai ẩn.","forms":[{"id":"","title":"Kiểm tra nghiệm của phương trình bậc nhất hai ẩn","method":"1. Thay cặp số vào phương trình. 2. Kiểm tra đẳng thức đúng hay sai. 3. Kết luận.","raw":["r7"]}]}]}]}"#;
+        assert!(serde_json::from_str::<Value>(real).is_err());
+        let v = crate::study::llm::parse_json_loose(real).expect("closing the open brackets makes it parse");
+        assert_eq!(v["chapters"].as_array().unwrap().len(), 1, "as written: one chapter holding the others");
+        let qs = vec![q("a", "", "mcq", "c", "t", "f1"), q("a", "", "mcq", "c", "t", "f2"), q("a", "", "mcq", "c", "t", "f3")];
+        let raws = raw_triples(&qs);
+        let mut tree = Tree::default();
+        let mut assign = Assign::new();
+        let open = place_known(&tree, &raws, &mut assign);
+        // r6 and r7 do not exist here: use the ids the reply names.
+        let open: Vec<Raw> = open.into_iter().zip(["r1", "r6", "r7"]).map(|(mut r, id)| { r.id = id.into(); r }).collect();
+        assert!(check_merge(&v, &open).is_ok());
+        let h = hoist_chapters(&v);
+        let titles: Vec<&str> = h["chapters"].as_array().unwrap().iter().map(|c| c["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, ["Căn bậc hai. Căn bậc ba", "Căn bậc ba", "Hệ hai phương trình bậc nhất hai ẩn"]);
+        assert_eq!(h["chapters"][0]["topics"].as_array().unwrap().len(), 1);
+        apply_merge(&mut tree, &v, &open, &mut assign);
+        assert_eq!(tree.chapters.len(), 3);
+        assert!(tree.chapters.iter().all(|c| c.topics.len() == 1 && c.topics[0].forms.len() == 1));
+        // A well-formed tree is untouched.
+        let ok = json!({"chapters": [{"id": "", "title": "A", "topics": [{"id": "", "title": "T", "forms": []}]}]});
+        assert_eq!(hoist_chapters(&ok), ok);
     }
 
     #[test]

@@ -221,8 +221,49 @@ pub fn parse_json_loose(text: &str) -> Option<Value> {
             return Some(v);
         }
     }
-    let (a, b) = (t.find('{')?, t.rfind('}')?);
-    (b > a).then(|| serde_json::from_str::<Value>(&t[a..=b]).ok()).flatten()
+    let a = t.find('{')?;
+    if let Some(b) = t.rfind('}').filter(|b| *b > a) {
+        if let Ok(v) = serde_json::from_str::<Value>(&t[a..=b]) {
+            return Some(v);
+        }
+    }
+    // Last resort: the model lost count of its closing brackets (deep trees) and stopped with some still open.
+    let body = t[a..].trim_end().trim_end_matches("```").trim_end();
+    let v: Value = serde_json::from_str(&close_unbalanced(body)?).ok()?;
+    tracing::warn!("model JSON had unclosed brackets at the end, closed them");
+    v.is_object().then_some(v)
+}
+
+/// Append the closers a JSON text is missing at its end (`{"a":[{"b":1}` becomes `{"a":[{"b":1}]}`). `None`
+/// when nothing is missing, the text ends inside a string, or a closer does not match its opener (that is
+/// damage in the middle, not a lost tail, and guessing there would invent data).
+pub fn close_unbalanced(s: &str) -> Option<String> {
+    let mut stack: Vec<char> = Vec::new();
+    let (mut in_str, mut esc) = (false, false);
+    for ch in s.chars() {
+        if in_str {
+            match ch {
+                _ if esc => esc = false,
+                '\\' => esc = true,
+                '"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '{' => stack.push('}'),
+            '[' => stack.push(']'),
+            '}' | ']' if stack.pop() != Some(ch) => return None,
+            _ => {}
+        }
+    }
+    if in_str || stack.is_empty() {
+        return None;
+    }
+    let mut out = s.trim_end().trim_end_matches(',').to_string();
+    out.extend(stack.iter().rev());
+    Some(out)
 }
 
 fn content_parts(req: &LlmRequest, allow_pdf: bool) -> Result<Vec<Value>, LlmError> {
@@ -741,6 +782,14 @@ mod tests {
         // Non-ASCII right after a backslash must not panic; `é` stays a real escape.
         let v = parse_json_loose(r#"{"t":"\uée é \ứ"}"#).unwrap();
         assert_eq!(v["t"], "\\uée é \\ứ");
+        // A reply that stops with brackets still open (the model lost count) is closed; damage in the
+        // middle, a cut inside a string and replies with nothing missing are left alone.
+        assert_eq!(parse_json_loose("{\"a\":[{\"b\":1},{\"b\":2}").unwrap()["a"][1]["b"], 2);
+        assert_eq!(parse_json_loose("```json\n{\"a\":[1,2,\n```").unwrap()["a"][1], 2);
+        assert_eq!(close_unbalanced("{\"a\":[{\"b\":\"]}\"}").as_deref(), Some("{\"a\":[{\"b\":\"]}\"}]}"));
+        assert!(close_unbalanced("{\"a\":[1}").is_none());
+        assert!(close_unbalanced("{\"a\":\"cut").is_none());
+        assert!(close_unbalanced("{\"a\":1}").is_none());
         let cut = LlmResponse { text: "{\"a\":1}".into(), usage: Usage::default(), finish: "length".into(), model: String::new(),
             elapsed_ms: 0, provider: String::new() };
         assert!(cut.json().unwrap_err().message.contains("max_tokens"));
