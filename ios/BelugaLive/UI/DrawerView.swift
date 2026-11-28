@@ -60,6 +60,8 @@ struct DrawerView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            // Closed, the drawer sits invisible under the chat: its rows must not be reachable there.
+            .background(AccessibilityHider(hidden: !controller.drawerOpen))
             // No implicit animation on server data: this list sits hidden under the chat most of the time, and an
             // animated batch update of a collection view that is not on screen is a known way to die inside UIKit.
             .navigationTitle(Text(verbatim: "Beluga"))

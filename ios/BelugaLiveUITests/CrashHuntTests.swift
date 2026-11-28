@@ -179,16 +179,18 @@ final class CrashHuntTests: XCTestCase {
         pause(1)
         tap("Sửa thư mục")
         pause(1.2)
-        // `field` focuses it with one tap in the empty part of the box: the caret lands at the end of the line. A
-        // second tap there 0.3 s later is a double tap, which selects the last word and the typing replaced it.
+        // Where a tap puts the caret in a multi-line field is not something to lean on: it landed at the START of the
+        // line here (the added words came out in front), and a second tap 0.3 s later is a double tap that selects a
+        // word and the typing replaces it. One tap, and the check does not care which end the words went to.
         _ = field("folder.about")
         pause(0.8)
-        app.typeText(", mỗi tối 20 phút")
+        app.typeText("mỗi tối 20 phút")
         pause(0.5)
         tap("Lưu")
         pause(1.5)
         alive("folder edited")
-        XCTAssertTrue(exists("Luyện kanji và nghe, mỗi tối 20 phút"), "edited about shows at once")
+        XCTAssertTrue(exists("mỗi tối 20 phút"), "the added words show at once")
+        XCTAssertTrue(exists("Luyện kanji và nghe"), "and the line that was there is still whole")
         app.navigationBars.buttons.firstMatch.tap()
         pause(1.5)
         tap("Thư mục và phiên")
