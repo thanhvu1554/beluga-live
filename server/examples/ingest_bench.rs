@@ -406,7 +406,7 @@ fn score(gt: &Value, records: &Value) -> Score {
     let mut used: HashSet<usize> = HashSet::new();
     for doc in gt["docs"].as_array().into_iter().flatten() {
         let files: HashSet<String> =
-            doc["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| f.trim_end_matches(".jpg").to_string()).collect();
+            doc["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| f.trim_end_matches(".jpg").trim_end_matches(".pdf").to_string()).collect();
         let srcs: HashSet<String> = sources
             .iter()
             .filter(|s| s["fileIds"].as_array().into_iter().flatten().any(|f| files.contains(f.as_str().unwrap_or(""))))
@@ -542,7 +542,7 @@ async fn main() {
             let have: HashSet<String> = rec["sources"].as_array().into_iter().flatten()
                 .flat_map(|s| s["fileIds"].as_array().cloned().unwrap_or_default()).filter_map(|f| f.as_str().map(String::from)).collect();
             let docs: Vec<Value> = gt["docs"].as_array().unwrap().iter()
-                .filter(|d| d["files"].as_array().unwrap().iter().any(|f| have.contains(f.as_str().unwrap().trim_end_matches(".jpg")))).cloned().collect();
+                .filter(|d| d["files"].as_array().unwrap().iter().any(|f| have.contains(f.as_str().unwrap().trim_end_matches(".jpg").trim_end_matches(".pdf")))).cloned().collect();
             let sc = score(&json!({"docs": docs}), &rec);
             let mut row: Value = serde_json::from_slice(&std::fs::read(d.join("row.json")).unwrap()).unwrap();
             for (k, v) in [("matched", json!(sc.matched)), ("gt", json!(sc.gt)), ("extra", json!(sc.extra)), ("questions", json!(sc.found)),

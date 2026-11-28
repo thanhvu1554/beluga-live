@@ -297,17 +297,42 @@ PHIEU = {"id": "phieu", "title": "PHIẾU BÀI TẬP TUẦN 8 – TOÁN 9", "kin
     M("5b", "essay", [], ["nhận giá trị nguyên"]),
     M("6", "essay", [r"D=\frac{1}{\sqrt{x}+1}+\frac{1}{\sqrt{x}-1}-\frac{2\sqrt{x}}{x-1}", r"x\ne1"], ["Rút gọn"]),
 ]}
+# Ground truth of de2.pdf (rendered by render.py from de2.html; the PDF path, read by Haiku).
+DE2 = {"id": "de2", "title": "ĐỀ KIỂM TRA GIỮA HỌC KÌ I – ĐỀ SỐ 2 MÔN: TOÁN 9", "kind": "exam", "fullExam": True,
+       "files": ["de2.pdf"], "questions": [
+    M("I.1", "mcq", [r"\sqrt{x-5}", r"x\ge5"], ["Biểu thức", "xác định khi"], "I"),
+    M("I.2", "mcq", [], ["căn bậc hai số học của"], "I"),
+    M("I.3", "mcq", [r"\sqrt{75}-\sqrt{27}", r"4\sqrt{3}"], ["Rút gọn"], "I"),
+    M("I.4", "mcq", [r"a<0", r"\sqrt{4a^2}", r"-2a"], ["biểu thức"], "I"),
+    M("I.5", "mcq", [r"\sqrt[3]{64}-\sqrt[3]{-8}"], ["Giá trị của"], "I"),
+    M("I.6", "mcq", [r"\sqrt{\frac{2}{3}}", r"\frac{\sqrt{6}}{3}"], ["khử mẫu của biểu thức"], "I"),
+    M("I.7", "mcq", [r"3x-2y=5"], ["phương trình bậc nhất hai ẩn"], "I"),
+    M("I.8", "mcq", [r"2x+y=4", r"x+y=3", r"(1;2)"], ["Hệ phương trình", "có nghiệm"], "I"),
+    M("I.9", "mcq", [r"5-2x\ge0"], ["bất phương trình bậc nhất một ẩn"], "I"),
+    M("I.10", "mcq", [r"(x-3)(2x+1)=0"], ["Nghiệm của phương trình"], "I"),
+    M("I.11", "mcq", [r"\sin N=\frac{MP}{NP}"], ["vuông tại", "Khẳng định nào sau đây đúng"], "I"),
+    M("I.12", "mcq", [r"\sin^2 35^\circ", r"\cos^2 35^\circ"], ["Giá trị của biểu thức"], "I"),
+    M("II.1a", "essay", [r"M=2\sqrt{12}-\sqrt{48}+\frac{6}{\sqrt{3}}"], ["Tính"], "II"),
+    M("II.1b", "essay", [r"Q=\frac{x-\sqrt{x}}{\sqrt{x}-1}+\frac{x+2\sqrt{x}}{\sqrt{x}+2}", r"x\ge0", r"x\ne1"], ["Rút gọn biểu thức"], "II"),
+    M("II.2a", "essay", [r"x+2y=5", r"3x-y=1"], ["Giải hệ phương trình"], "II"),
+    M("II.2b", "essay", [], ["chu vi 64 m", "Chiều dài hơn chiều rộng 8 m", "Tính diện tích mảnh vườn"], "II"),
+    M("II.3", "essay", [r"\frac{x}{x-1}-\frac{2}{x+1}=\frac{4}{x^2-1}"], ["Giải phương trình"], "II"),
+    M("II.4a", "essay", [r"DE=6", r"DF=8"], ["vuông tại", "đường cao", "Tính"], "II"),
+    M("II.4b", "essay", [], ["Một chiếc thang dài 4 m", "chân thang cách tường 1,5 m", "làm tròn đến độ"], "II"),
+    M("II.5", "essay", [r"T=x-2\sqrt{x-1}+3", r"x\ge1"], ["Tìm giá trị nhỏ nhất của biểu thức"], "II"),
+]}
 PAGES = [
     {"file": "de1_p1.jpg", "doc": "de1", "keys": ["I.1", "I.2", "I.3", "I.4", "I.5"], "partial": ["I.6"]},
     {"file": "de1_p2.jpg", "doc": "de1", "keys": ["I.6", "I.7", "I.8", "I.9", "I.10", "I.11", "I.12"], "partial": ["II.1a"]},
     {"file": "de1_p3.jpg", "doc": "de1", "keys": ["II.1a", "II.1b", "II.2a", "II.2b", "II.3", "II.4a", "II.4b", "II.5"], "partial": []},
     {"file": "phieu.jpg", "doc": "phieu", "keys": [q["key"] for q in PHIEU["questions"]], "partial": []},
+    {"file": "de2.pdf", "doc": "de2", "keys": [q["key"] for q in DE2["questions"]], "partial": []},
 ]
 
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path=CHROME) if CHROME else p.chromium.launch()
     pg = b.new_page(viewport={"width": 840, "height": 1000}, device_scale_factor=2)
-    docs = [DE1, PHIEU]
+    docs = [DE1, PHIEU, DE2]
     for doc, blur, rot in ((HARD_MATH, 0.6, 1.8), (HARD_2COL, 0.7, 1.2), (HARD_TABLE, 0.6, 1.8), (HARD_CHEM, 0.9, 2.4)):
         html = OUT / ("_" + doc["id"] + ".html")
         html.write_text(page_html(doc), encoding="utf-8")
