@@ -180,7 +180,7 @@ async fn full_lesson_flow_in_seq_order() {
 
     p.send(json!({"t":"user_text","text":"giảng bài này đi"})).await;
     let turn1 = p.until(is_turn_end).await;
-    let content: Vec<String> = kinds(&turn1).into_iter().filter(|k| k != "state").collect();
+    let content: Vec<String> = kinds(&turn1).into_iter().filter(|k| k != "state" && k != "sync").collect(); // sync is an unsequenced side channel (PROTOCOL 19)
     assert_eq!(content, ["user", "title", "say", "step", "show", "say", "ask", "turn_end"]);
     assert_eq!(seqs(&turn1), vec![1, 2, 3, 4, 5, 6, 7]);
     let echo = turn1.iter().find(|f| f["t"] == "user").unwrap();
@@ -196,7 +196,7 @@ async fn full_lesson_flow_in_seq_order() {
     p.send(json!({"t":"played","seq":7})).await;
     p.send(json!({"t":"user_text","text":"tìm nghiệm bằng delta"})).await;
     let turn2 = p.until(is_turn_end).await;
-    let content: Vec<String> = kinds(&turn2).into_iter().filter(|k| k != "state").collect();
+    let content: Vec<String> = kinds(&turn2).into_iter().filter(|k| k != "state" && k != "sync").collect(); // sync is an unsequenced side channel (PROTOCOL 19)
     assert_eq!(content, ["user", "say", "step", "show", "say", "done", "turn_end"]);
     assert_eq!(seqs(&turn2), vec![8, 9, 10, 11, 12, 13, 14]);
     let step = turn2.iter().find(|f| f["t"] == "step").unwrap();
