@@ -852,8 +852,17 @@ final class LiveController {
             image = await camera?.capture()
         }
         guard let image, let encoded = PhotoEncoder.jpeg(image) else {
-            if inCall { answerCaptureFailure(requestId: requestId, reason: appInBackground ? .background : .unavailable) }
-            else { showNotice(strings("notice.cameraUnavailable")) }
+            if inCall {
+                answerCaptureFailure(requestId: requestId, reason: appInBackground ? .background : .unavailable)
+            } else {
+                showNotice(strings("notice.cameraUnavailable"))
+                let why: CaptureFailure
+                if !isMock, !CameraController.accessGranted { why = .permission }
+                else if appInBackground { why = .background }
+                else if camera?.isInterrupted == true { why = .interrupted }
+                else { why = .failed }
+                answerCaptureError(requestId: requestId, why)
+            }
             return
         }
         transport?.send(.photo(requestId: requestId, jpeg: encoded.0, w: encoded.1, h: encoded.2))

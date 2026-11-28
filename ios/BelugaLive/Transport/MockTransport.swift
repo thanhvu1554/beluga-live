@@ -96,7 +96,7 @@ final class MockTransport: Transport {
             else { playChat(text, files: files) }
         case .audioEnd:
             if mode == .live { playNextTurn() }
-        case .photo:
+        case .photo, .photoError:
             photoWaiter?.resume(); photoWaiter = nil
         case .interrupt:
             playTask?.cancel(); playTask = nil
@@ -503,7 +503,7 @@ extension MockTransport: SyncSource {
     func fetch(_ path: String, etag: String?) async -> SyncFetch {
         try? await Task.sleep(for: .milliseconds(60))
         guard reachable else { return .failed("mock offline") }
-        guard let body = syncBody(path) else { return .failed("HTTP 404") }
+        guard let body = syncBody(path) else { return .gone }
         let text = body.jsonString
         let tag = Self.hash(text)
         if path != "manifest", etag == tag { return .notModified }

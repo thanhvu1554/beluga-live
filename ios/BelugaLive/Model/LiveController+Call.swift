@@ -302,19 +302,33 @@ extension LiveController {
         return nil
     }
 
-    /// Answers a `capture_request` that cannot be served. PROTOCOL has no failure frame for `photo`, so the
-    /// answer is a small picture that says why in words: the tutor reads it at once instead of timing out.
+    /// Answers a `capture_request` that cannot be served in a call. A v3 server takes `photo{requestId, error}`
+    /// and ends the tool call at once with that text; an older server has no such frame, so the answer is a small
+    /// picture that says why in words (the tutor reads it at once instead of timing out).
     func answerCaptureFailure(requestId: String?, reason: CaptureBlocker) {
         let key: String
+        let failure: CaptureFailure
         switch reason {
-        case .cameraOff: key = "call.photoFailed.off"
-        case .background: key = "call.photoFailed.background"
-        case .unavailable: key = "call.photoFailed.unavailable"
+        case .cameraOff: key = "call.photoFailed.off"; failure = .cameraOff
+        case .background: key = "call.photoFailed.background"; failure = .background
+        case .unavailable:
+            key = "call.photoFailed.unavailable"
+            failure = CameraController.accessGranted ? .unavailable : .permission
         }
         if !appInBackground { showNotice(strings(key + ".notice")) }
         guard let requestId else { return }
-        guard let card = PhotoEncoder.messageCard(strings(key)) else { return }
-        transport?.send(.photo(requestId: requestId, jpeg: card.0, w: card.1, h: card.2))
+        if serverV3 {
+            transport?.send(.photoError(requestId: requestId, reason: failure.reason))
+        } else if let card = PhotoEncoder.messageCard(strings(key)) {
+            transport?.send(.photo(requestId: requestId, jpeg: card.0, w: card.1, h: card.2))
+        }
+    }
+
+    /// The tutor asked for a picture outside a call (or in one, once the camera answered) and none came: tell it
+    /// why, so it does not wait out the timeout.
+    func answerCaptureError(requestId: String?, _ failure: CaptureFailure) {
+        guard let requestId, serverV3 else { return }
+        transport?.send(.photoError(requestId: requestId, reason: failure.reason))
     }
 
     // MARK: Observers

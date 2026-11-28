@@ -326,6 +326,9 @@ public enum ClientMessage: Sendable, Equatable {
     case audioEnd
     case interrupt
     case photo(requestId: String?, jpeg: Data, w: Int, h: Int)
+    /// The phone cannot take the picture the tutor asked for (`capture_request`): no `jpeg`, a short reason in words.
+    /// The server ends the tool call at once with that text instead of waiting out its timeout.
+    case photoError(requestId: String, reason: String)
     case played(seq: Int)
     case listSessions(folderId: String? = nil)
     case openSession(sessionId: String)
@@ -388,6 +391,8 @@ public enum ClientMessage: Sendable, Equatable {
         case let .photo(requestId, jpeg, w, h):
             return obj("photo", ["jpeg": .string(jpeg.base64EncodedString()), "w": .number(Double(w)),
                                  "h": .number(Double(h)), "requestId": str(requestId)])
+        case let .photoError(requestId, reason):
+            return obj("photo", ["requestId": .string(requestId), "error": .string(reason)])
         case .played(let seq): return obj("played", ["seq": .number(Double(seq))])
         case .listSessions(let folderId): return obj("list_sessions", ["folderId": str(folderId)])
         case .openSession(let id): return obj("open_session", ["sessionId": .string(id)])
