@@ -65,7 +65,8 @@ public struct Folder: Sendable, Equatable, Identifiable, Hashable {
 
     public static func from(_ v: JSONValue) -> Folder? {
         guard let id = v["id"]?.nonEmptyString else { return nil }
-        let ingest = v["ingest"].flatMap { $0.object == nil ? nil : IngestStatus.from($0) }
+        // On the wire `ingest` carries no `folderId` (it is the folder's own entry): fill it from the parent.
+        let ingest = v["ingest"].flatMap { $0.object == nil ? nil : IngestStatus.from($0, folderId: id) }
         let subject = v["subject"]?.nonEmptyString
         let kind = v["kind"]?.nonEmptyString ?? subject ?? "chung"
         return Folder(id: id, name: v["name"]?.string ?? "", subject: subject ?? kind,
@@ -112,8 +113,8 @@ public struct IngestStatus: Sendable, Equatable, Hashable {
         self.note = note; self.foundQuestions = foundQuestions; self.foundTopics = foundTopics; self.costUsd = costUsd
     }
 
-    static func from(_ v: JSONValue) -> IngestStatus {
-        IngestStatus(folderId: v["folderId"]?.string ?? "", jobId: v["jobId"]?.string ?? "",
+    static func from(_ v: JSONValue, folderId parent: String? = nil) -> IngestStatus {
+        IngestStatus(folderId: v["folderId"]?.nonEmptyString ?? parent ?? "", jobId: v["jobId"]?.string ?? "",
                      state: v["state"]?.string.flatMap(State.init(rawValue:)) ?? .reading,
                      done: v["done"]?.integer ?? 0, total: v["total"]?.integer ?? 0,
                      note: v["note"]?.string ?? "",
