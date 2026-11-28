@@ -94,6 +94,22 @@ public struct SyncPlan: Sendable, Equatable {
     public var isEmpty: Bool { pull.isEmpty && drop.isEmpty }
 }
 
+/// What a `GET /sync/*` answer means (PROTOCOL section 19): 404 is not a failure, it says the folder or session
+/// is gone from the server (deleted), so the replica lets go of it instead of retrying.
+public enum SyncAnswer: Sendable, Equatable {
+    case body, notModified, gone
+    case failed(String)
+
+    public init(httpStatus: Int) {
+        switch httpStatus {
+        case 200: self = .body
+        case 304: self = .notModified
+        case 404: self = .gone
+        default: self = .failed("HTTP \(httpStatus)")
+        }
+    }
+}
+
 /// The etag of every part the replica holds. An etag is only recorded after the part's file was written, so an
 /// interrupted sync resumes by itself: the next plan pulls whatever is still missing or stale.
 public struct EtagBook: Codable, Sendable, Equatable {

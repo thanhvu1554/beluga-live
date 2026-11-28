@@ -210,6 +210,13 @@ extension LiveController {
         case .notModified:
             if let etag = manifestEtags[item] { book.record(item, etag: etag) }
             return true
+        case .gone:
+            // Deleted on the server: not an error. The copy and its etag go, and nothing is retried.
+            await replica.drop(item)
+            book.forget(item)
+            manifestEtags[item] = nil
+            Diagnostics.log("sync: \(item.key) is gone from the server, dropped")
+            return true
         case .failed(let why):
             Diagnostics.log("sync: \(item.key) failed: \(why)")
             return false

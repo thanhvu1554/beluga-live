@@ -102,6 +102,8 @@ protocol SyncSource: AnyObject {
 enum SyncFetch: Sendable {
     case body(Data, etag: String?)
     case notModified
+    /// 404: the folder or session no longer exists on the server (it was deleted).
+    case gone
     case failed(String)
 }
 
@@ -132,10 +134,11 @@ final class HTTPSyncSource: SyncSource {
             let tag = (http.value(forHTTPHeaderField: "ETag") ?? "")
                 .trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "W/", with: "")
                 .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
-            switch http.statusCode {
-            case 304: return .notModified
-            case 200: return .body(data, etag: tag.isEmpty ? nil : tag)
-            default: return .failed("HTTP \(http.statusCode)")
+            switch SyncAnswer(httpStatus: http.statusCode) {
+            case .notModified: return .notModified
+            case .body: return .body(data, etag: tag.isEmpty ? nil : tag)
+            case .gone: return .gone
+            case .failed(let why): return .failed(why)
             }
         } catch {
             return .failed(error.localizedDescription)
