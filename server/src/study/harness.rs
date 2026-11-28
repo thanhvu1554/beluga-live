@@ -9,7 +9,7 @@ use rand::Rng;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use super::llm::{Llm, LlmError, LlmRequest, Usage};
+use super::llm::{Llm, LlmError, LlmRequest, LlmResponse, Usage};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallError {
@@ -51,6 +51,25 @@ pub struct Reply {
     pub elapsed_ms: u64,
 }
 
+/// Keep the full text of a reply that did not parse or validate in `req.debug_dir` (best effort), so a
+/// broken reply can be studied after the retry has papered over it.
+pub fn dump_rejected(req: &LlmRequest, resp: &LlmResponse, attempt: usize, reason: &str) {
+    let Some(dir) = &req.debug_dir else { return };
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let path = dir.join(format!("{}-{ms}-a{attempt}-{}.txt", req.tag, &uuid::Uuid::new_v4().simple().to_string()[..4]));
+    let body = format!(
+        "# reason: {reason}\n# model: {} provider: {} finish: {} attempt: {attempt} chars: {}\n\n{}",
+        resp.model,
+        resp.provider,
+        resp.finish,
+        resp.text.chars().count(),
+        resp.text
+    );
+    if std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, body)).is_ok() {
+        tracing::warn!(tag = req.tag, "rejected reply saved to {}", path.display());
+    }
+}
+
 /// Call until the reply parses and `validate` accepts it. `spent` gets the usage of every attempt.
 pub async fn call_json(
     llm: &dyn Llm,
@@ -81,13 +100,20 @@ pub async fn call_json(
                 tracing::info!(tag = req.tag, model = %req.model, provider = %resp.provider, ms = resp.elapsed_ms,
                     cost = resp.usage.cost_usd, inp = resp.usage.input_tokens, cached = resp.usage.cached_tokens,
                     out = resp.usage.output_tokens, think = resp.usage.reasoning_tokens, "study llm call");
-                resp.json().and_then(|v| {
-                    validate(&v).map_err(|m| {
-                        tracing::warn!(tag = req.tag, "reply rejected ({m}): {}", resp.text.chars().take(400).collect::<String>());
-                        LlmError { status: 0, message: m, retryable: true }
-                    })?;
-                    Ok(Reply { value: v, provider: resp.provider.clone(), usage: resp.usage.clone(), elapsed_ms: resp.elapsed_ms })
-                })
+                match resp.json() {
+                    Err(e) => {
+                        dump_rejected(&req, &resp, attempt, &e.message);
+                        Err(e)
+                    }
+                    Ok(v) => match validate(&v) {
+                        Ok(()) => Ok(Reply { value: v, provider: resp.provider.clone(), usage: resp.usage.clone(), elapsed_ms: resp.elapsed_ms }),
+                        Err(m) => {
+                            tracing::warn!(tag = req.tag, "reply rejected ({m}): {}", resp.text.chars().take(400).collect::<String>());
+                            dump_rejected(&req, &resp, attempt, &m);
+                            Err(LlmError { status: 0, message: m, retryable: true })
+                        }
+                    },
+                }
             }
             Err(e) => Err(e),
         };
@@ -131,6 +157,32 @@ mod tests {
         assert_eq!(spent.lock().unwrap().cost_usd, 0.003);
         let r = call_json(&fake, req, RetryPolicy { retries: 1, base_ms: 1 }, &spent, rx, &|_| Err("nope".into())).await;
         assert!(matches!(r, Err(CallError::Failed(m)) if m.contains("nope")));
+    }
+
+    #[tokio::test]
+    async fn rejected_replies_are_kept_in_full_in_the_debug_dir() {
+        let long = format!("{{\"a\":\"{}\" oops", "x".repeat(900));
+        let text = long.clone();
+        let fake = FakeLlm::new(move |_, n| Ok(if n == 0 { text.clone() } else { "{\"ok\":true}".into() }));
+        let dir = std::env::temp_dir().join(format!("beluga-dbg-{}", uuid::Uuid::new_v4().simple()));
+        let mut req = LlmRequest::new("merge", "m", None, "s", vec![], 10);
+        req.debug_dir = Some(dir.clone());
+        let (_tx, rx) = watch::channel(false);
+        let spent = Mutex::new(Usage::default());
+        let r = call_json(&fake, req.clone(), RetryPolicy { retries: 1, base_ms: 1 }, &spent, rx.clone(), &|_| Ok(())).await.unwrap();
+        assert_eq!(r.value["ok"], true);
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        assert_eq!(files.len(), 1, "only the broken first attempt is kept");
+        let body = std::fs::read_to_string(files[0].path()).unwrap();
+        assert!(body.starts_with("# reason: reply is not JSON") && body.ends_with(&long), "the whole reply, not a prefix");
+        // A reply that parses but fails validation is kept too; no `debug_dir`, no file.
+        let ok = FakeLlm::new(|_, _| Ok("{\"ok\":true}".into()));
+        let _ = call_json(&ok, req, RetryPolicy { retries: 0, base_ms: 1 }, &spent, rx.clone(), &|_| Err("nope".into())).await;
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let quiet = LlmRequest::new("merge", "m", None, "s", vec![], 10);
+        let _ = call_json(&ok, quiet, RetryPolicy { retries: 0, base_ms: 1 }, &spent, rx, &|_| Err("nope".into())).await;
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

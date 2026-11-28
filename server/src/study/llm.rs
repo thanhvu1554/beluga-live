@@ -48,6 +48,9 @@ pub struct LlmRequest {
     pub timeout: Option<Duration>,
     /// Sampling temperature; only sent without reasoning (Anthropic needs 1 when thinking).
     pub temperature: Option<f32>,
+    /// Where `call_json` writes the full text of a reply it rejects (`None`: not at all). Debug files
+    /// only; never stdout, never the protocol.
+    pub debug_dir: Option<std::path::PathBuf>,
 }
 
 impl LlmRequest {
@@ -62,6 +65,7 @@ impl LlmRequest {
             max_tokens,
             timeout: None,
             temperature: None,
+            debug_dir: None,
         }
     }
 
@@ -217,8 +221,112 @@ pub fn parse_json_loose(text: &str) -> Option<Value> {
             return Some(v);
         }
     }
-    let (a, b) = (t.find('{')?, t.rfind('}')?);
-    (b > a).then(|| serde_json::from_str::<Value>(&t[a..=b]).ok()).flatten()
+    let a = t.find('{')?;
+    if let Some(b) = t.rfind('}').filter(|b| *b > a) {
+        if let Ok(v) = serde_json::from_str::<Value>(&t[a..=b]) {
+            return Some(v);
+        }
+    }
+    // Last resort, the two slips seen in real replies: a stray empty string where a key is expected
+    // (`{"id":"","","title":…}`), and brackets left open at the end (the model lost count in a deep tree).
+    let body = t[a..].trim_end().trim_end_matches("```").trim_end();
+    let dropped = drop_stray_empty_strings(body);
+    let closed = close_unbalanced(&dropped);
+    for c in std::iter::once(&dropped).chain(closed.as_ref()) {
+        if let Ok(v) = serde_json::from_str::<Value>(c) {
+            if v.is_object() {
+                tracing::warn!("model JSON was malformed (stray empty string or unclosed brackets), repaired");
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// Remove a bare `""` that stands where an object key should be and is followed by a comma
+/// (`"id":"","","title":"x"` becomes `"id":"","title":"x"`). Only empty strings: dropping one loses nothing.
+pub fn drop_stray_empty_strings(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    // One frame per open container: (is object, a key is expected next).
+    let mut stack: Vec<(bool, bool)> = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        match ch {
+            '"' => {
+                let start = i;
+                i += 1;
+                while i < c.len() && c[i] != '"' {
+                    i += if c[i] == '\\' { 2 } else { 1 };
+                }
+                let end = (i + 1).min(c.len());
+                let key_slot = stack.last().is_some_and(|f| f.0 && f.1);
+                let mut j = end;
+                while j < c.len() && c[j].is_whitespace() {
+                    j += 1;
+                }
+                if key_slot && end - start == 2 && c.get(j) == Some(&',') {
+                    i = j + 1;
+                    continue;
+                }
+                out.extend(&c[start..end]);
+                i = end;
+                continue;
+            }
+            '{' => stack.push((true, true)),
+            '[' => stack.push((false, false)),
+            '}' | ']' => {
+                stack.pop();
+            }
+            ':' => {
+                if let Some(f) = stack.last_mut() {
+                    f.1 = false;
+                }
+            }
+            ',' => {
+                if let Some(f) = stack.last_mut() {
+                    f.1 = f.0;
+                }
+            }
+            _ => {}
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+/// Append the closers a JSON text is missing at its end (`{"a":[{"b":1}` becomes `{"a":[{"b":1}]}`). `None`
+/// when nothing is missing, the text ends inside a string, or a closer does not match its opener (that is
+/// damage in the middle, not a lost tail, and guessing there would invent data).
+pub fn close_unbalanced(s: &str) -> Option<String> {
+    let mut stack: Vec<char> = Vec::new();
+    let (mut in_str, mut esc) = (false, false);
+    for ch in s.chars() {
+        if in_str {
+            match ch {
+                _ if esc => esc = false,
+                '\\' => esc = true,
+                '"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '{' => stack.push('}'),
+            '[' => stack.push(']'),
+            '}' | ']' if stack.pop() != Some(ch) => return None,
+            _ => {}
+        }
+    }
+    if in_str || stack.is_empty() {
+        return None;
+    }
+    let mut out = s.trim_end().trim_end_matches(',').to_string();
+    out.extend(stack.iter().rev());
+    Some(out)
 }
 
 fn content_parts(req: &LlmRequest, allow_pdf: bool) -> Result<Vec<Value>, LlmError> {
@@ -737,6 +845,25 @@ mod tests {
         // Non-ASCII right after a backslash must not panic; `é` stays a real escape.
         let v = parse_json_loose(r#"{"t":"\uée é \ứ"}"#).unwrap();
         assert_eq!(v["t"], "\\uée é \\ứ");
+        // A reply that stops with brackets still open (the model lost count) is closed; damage in the
+        // middle, a cut inside a string and replies with nothing missing are left alone.
+        assert_eq!(parse_json_loose("{\"a\":[{\"b\":1},{\"b\":2}").unwrap()["a"][1]["b"], 2);
+        assert_eq!(parse_json_loose("```json\n{\"a\":[1,2,\n```").unwrap()["a"][1], 2);
+        assert_eq!(close_unbalanced("{\"a\":[{\"b\":\"]}\"}").as_deref(), Some("{\"a\":[{\"b\":\"]}\"}]}"));
+        assert!(close_unbalanced("{\"a\":[1}").is_none());
+        assert!(close_unbalanced("{\"a\":\"cut").is_none());
+        assert!(close_unbalanced("{\"a\":1}").is_none());
+        // Real DeepSeek Flash merge reply (finish=stop, 15552 chars, trimmed): a stray `""` in key position.
+        let stray = r#"{"chapters":[{"id":"","title":"Phương trình quy về phương trình bậc hai","topics":[{"id":"","title":"Phương trình trùng phương","summary":"Giải và biện luận số nghiệm phương trình trùng phương.","forms":[{"id":"","","title":"Số nghiệm của phương trình trùng phương","method":"1. Đặt $t=x^2\\ge 0$.\n2. Giải phương trình bậc hai theo $t$.\n3. Xét dấu $t$ để suy ra số nghiệm $x$.","raw":["r52"]}]}]},{"id":"","title":"Hàm số $y=ax^2$","topics":[{"id":"","title":"Đồ thị hàm số $y=ax^2$","summary":"Xác định hệ số $a$ từ đồ thị.","forms":[{"id":"","title":"Tìm hệ số $a$ khi biết điểm thuộc đồ thị","method":"1. Thay tọa độ điểm vào hàm số.","raw":["r53"]}]}]}]}"#;
+        assert!(serde_json::from_str::<Value>(stray).is_err());
+        let v = parse_json_loose(stray).expect("the stray empty string is dropped");
+        assert_eq!(v["chapters"].as_array().unwrap().len(), 2);
+        assert_eq!(v["chapters"][0]["topics"][0]["forms"][0]["title"], "Số nghiệm của phương trình trùng phương");
+        assert_eq!(v["chapters"][0]["topics"][0]["forms"][0]["raw"][0], "r52");
+        // Only a bare empty string in key position goes; values, array items and real keys stay.
+        let ok = r#"{"a":"","b":["","x"],"c":{"":1}}"#;
+        assert_eq!(drop_stray_empty_strings(ok), ok);
+        assert_eq!(drop_stray_empty_strings(r#"{"a":"x","",  "b":2}"#), r#"{"a":"x",  "b":2}"#);
         let cut = LlmResponse { text: "{\"a\":1}".into(), usage: Usage::default(), finish: "length".into(), model: String::new(),
             elapsed_ms: 0, provider: String::new() };
         assert!(cut.json().unwrap_err().message.contains("max_tokens"));

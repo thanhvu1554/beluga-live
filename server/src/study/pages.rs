@@ -192,6 +192,7 @@ pub fn parse_page(v: &Value) -> Result<PageOut, String> {
         out.questions.push(rec);
     }
     fold_stems(&mut out.questions);
+    fold_orphan_options(&mut out.questions);
     // A header with a time limit is a full test paper even when the model forgot to say so.
     if out.doc.duration_min > 0 && !out.doc.title.is_empty() && out.doc.kind != "worksheet" {
         out.doc.full_exam = true;
@@ -216,6 +217,77 @@ pub fn fold_stems(qs: &mut Vec<QRec>) {
                 qs[i].text = format!("{} {}", stem.text.trim(), qs[i].text);
             }
             qs[i].has_figure |= stem.has_figure;
+            continue;
+        }
+        i += 1;
+    }
+}
+
+/// A page without the heading of its part (the part began on the page before) comes back with `sec: ""`
+/// on every question. They belong to the section the document was in at the end of the previous page,
+/// until a section label shows up. When the numbering restarts (a new part) the section is `next_section`:
+/// the heading the previous page showed after its last question, if there was one; else it stays empty.
+pub fn inherit_sections(qs: &mut [QRec], prev_section: &str, prev_num: Option<u32>, next_section: Option<&str>) {
+    let mut cur = prev_section.to_string();
+    let mut last = prev_num;
+    for q in qs {
+        let b = base_num(&q.n);
+        if !q.section.is_empty() {
+            cur = q.section.clone();
+        } else {
+            if b.is_some() && last.is_some() && b < last {
+                cur = next_section.unwrap_or("").to_string();
+            }
+            q.section = cur.clone();
+        }
+        if b.is_some() {
+            last = b;
+        }
+    }
+}
+
+/// Does the text carry printed answer choices ("A. … B. …", "A) … B) …")?
+pub fn has_options(text: &str) -> bool {
+    option_pos(text, 'A').is_some() && option_pos(text, 'B').is_some()
+}
+
+/// Byte position of the choice marker `L.` / `L)` (at the start or after a space), if any.
+fn option_pos(text: &str, letter: char) -> Option<usize> {
+    let b = text.as_bytes();
+    (0..b.len()).find(|&i| {
+        b[i] == letter as u8 && (i == 0 || b[i - 1] == b' ') && matches!(b.get(i + 1), Some(b'.') | Some(b')')) && matches!(b.get(i + 2), Some(b' ') | None)
+    })
+}
+
+/// A "question" that is only a run of answer choices ("A. 3 B. -3 C. … D. …", or the rest of them: "C. … D. …"):
+/// the model cut a multiple-choice question in two. `n` is empty or repeats the previous number, as a real
+/// question's would not, and the choices before it are in the previous question.
+pub fn is_orphan_options(q: &QRec, prev: &QRec) -> bool {
+    let t = q.text.trim_start();
+    let same_n = q.n.trim().is_empty() || base_num(&q.n).is_some_and(|b| Some(b) == base_num(&prev.n));
+    let Some(l) = t.chars().next().filter(|c| matches!(c, 'A'..='D')) else { return false };
+    if !same_n || option_pos(t, l) != Some(0) {
+        return false;
+    }
+    if l == 'A' {
+        has_options(t) && !has_options(&prev.text)
+    } else {
+        option_pos(&prev.text, (l as u8 - 1) as char).is_some() && option_pos(&prev.text, l).is_none()
+    }
+}
+
+/// Fold such orphans back into the question before them (its stem keeps its choices).
+pub fn fold_orphan_options(qs: &mut Vec<QRec>) {
+    let mut i = 1;
+    while i < qs.len() {
+        if is_orphan_options(&qs[i], &qs[i - 1]) {
+            let o = qs.remove(i);
+            let prev = &mut qs[i - 1];
+            prev.text = format!("{} {}", prev.text.trim_end(), o.text.trim());
+            prev.has_figure |= o.has_figure;
+            if prev.answer.is_empty() {
+                prev.answer = o.answer;
+            }
             continue;
         }
         i += 1;
@@ -393,6 +465,8 @@ pub struct ReadOptions {
     pub max_tokens: u32,
     pub timeout_secs: u64,
     pub subject: String,
+    /// Units (0-based) that go to the stronger model whatever the first reading looks like (test hook).
+    pub force_escalate: Vec<usize>,
 }
 
 /// Models that read PDF files natively (through OpenRouter).
@@ -475,6 +549,7 @@ impl Reader {
         req.schema = Some(("exam_page".into(), page_schema()));
         req.timeout = Some(std::time::Duration::from_secs(self.opts.timeout_secs));
         req.temperature = Some(if fresh { 0.4 } else { 0.0 });
+        req.debug_dir = self.cache_dir.parent().map(|p| p.join("debug"));
         let policy = RetryPolicy { retries: self.opts.retries, base_ms: self.opts.retry_base_ms };
         let reply = call_json(self.llm.as_ref(), req, policy, &self.ctx.spent, self.cancel.clone(), &|v: &Value| parse_page(v).map(|_| ())).await?;
         let out = parse_page(&reply.value).map_err(CallError::Failed)?;
@@ -518,13 +593,15 @@ impl Reader {
             Err(CallError::Cancelled) => return Err(CallError::Cancelled),
             Err(CallError::Failed(m)) => Err(m),
         };
+        let forced = self.opts.force_escalate.contains(&u.index) && strong.is_some();
         if let Ok(g) = &first {
-            if g.issues.is_empty() {
+            if g.issues.is_empty() && !forced {
                 let g = first.unwrap();
                 return Ok(PageResult { out: Some(g.out), model: primary, issues: vec![], cached: g.cached, escalated: false, error: None });
             }
         }
         let why = match &first {
+            Ok(g) if forced && g.issues.is_empty() => "ép đọc lại để thử".to_string(),
             Ok(g) => g.issues.join("; "),
             Err(_) => "đọc lỗi".to_string(),
         };
@@ -653,6 +730,42 @@ mod tests {
         assert_eq!(base_num("b"), None);
         assert_eq!(model_label("anthropic/claude-haiku-5.5"), "Haiku");
         assert_eq!(model_label("deepseek-flash"), "DeepSeek Flash");
+    }
+
+    #[test]
+    fn orphan_choices_fold_back_into_their_question() {
+        // Reply of one page: the question and its choices came back as two items.
+        let v = json!({"doc": {"title": "Đề 1"}, "questions": [
+            {"sec": "I", "n": "5", "kind": "mcq", "text": "Tính $1+1$ A. $1$ B. $2$ C. $3$ D. $4$"},
+            {"sec": "I", "n": "6", "kind": "mcq", "text": "Căn bậc ba của $-27$ là"},
+            {"sec": "I", "n": "", "kind": "mcq", "text": r"A. $3$ B. $-3$ C. $\pm 3$ D. không tồn tại"},
+            {"sec": "I", "n": "7", "kind": "mcq", "text": "Cặp số nào sau đây là nghiệm của phương trình $2x-y=3$? A. $(1;1)$ B. $(2;-1)$"},
+            {"sec": "I", "n": "7", "kind": "mcq", "text": "C. $(2;1)$ D. $(0;3)$"}]});
+        let p = parse_page(&v).unwrap();
+        let ns: Vec<&str> = p.questions.iter().map(|q| q.n.as_str()).collect();
+        assert_eq!(ns, ["5", "6", "7"]);
+        assert_eq!(p.questions[1].text, r"Căn bậc ba của $-27$ là A. $3$ B. $-3$ C. $\pm 3$ D. không tồn tại");
+        assert!(p.questions[2].text.ends_with("C. $(2;1)$ D. $(0;3)$"));
+        // A real question that has choices, or the next numbered question, is never folded.
+        let v = json!({"questions": [
+            {"n": "1", "text": "Tính A. $1$ B. $2$"}, {"n": "2", "text": "A. $3$ B. $4$"}, {"n": "3", "text": "Giải phương trình. A) nghiệm B) vô nghiệm"}]});
+        assert_eq!(parse_page(&v).unwrap().questions.len(), 3);
+        assert!(!has_options("Tính $A.B$ và B. nào đó") && has_options("x A) 1 B) 2"));
+    }
+
+    #[test]
+    fn sections_are_inherited_until_the_numbering_restarts() {
+        let mut v = vec![q("", "6", "a"), q("", "7", "b"), q("II", "1a", "c"), q("", "1b", "d"), q("", "2", "e")];
+        inherit_sections(&mut v, "I", Some(5), None);
+        let secs: Vec<&str> = v.iter().map(|x| x.section.as_str()).collect();
+        assert_eq!(secs, ["I", "I", "II", "II", "II"]);
+        let mut v = vec![q("", "1", "a"), q("", "2", "b")];
+        inherit_sections(&mut v, "I", Some(12), None);
+        assert!(v.iter().all(|x| x.section.is_empty()), "numbering restarted: a new part with an unread heading");
+        // ... unless the page before showed that heading after its last question (de2.pdf: "PHẦN II" at the bottom of page 1).
+        let mut v = vec![q("", "1a", "a"), q("", "1b", "b"), q("", "2", "c")];
+        inherit_sections(&mut v, "I", Some(12), Some("II"));
+        assert!(v.iter().all(|x| x.section == "II"));
     }
 
     #[test]

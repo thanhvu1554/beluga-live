@@ -3,8 +3,13 @@
 //!
 //! ```text
 //! cargo run --release --example ingest_bench -- --env ../server/.env --config hybrid --runs 3 \
-//!     [--set all|fixtures|pdf] [--out dir] [--reuse]
+//!     [--set all|fixtures|de1|pdf] [--out dir] [--reuse] [--force-escalate 1,3]
 //! ```
+//!
+//! `--force-escalate` lists 0-based page units that are sent to the escalation model whatever the first
+//! reading looks like (`BELUGA_FORCE_ESCALATE`), to run that path for real once. Per-run rows also count
+//! pages the escalation model re-read, merge replies rejected (full text in `ingest/debug/` of the
+//! run's data dir) and whether the merge fell back to names.
 //!
 //! Pages and `ground_truth.json` live in `tests/fixtures/study/` (`hard_pages.py` makes them). Each run
 //! ingests the set into a fresh folder (`--reuse`: the same folder, to see the page cache) through the
@@ -367,13 +372,10 @@ fn norm_n(n: &str) -> String {
 
 fn norm_sec(s: &str) -> String {
     let u = s.to_uppercase().replace("PHẦN", " ").replace("PHAN", " ");
-    for tok in u.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()) {
-        if ["I", "II", "III", "IV", "V", "VI", "A", "B", "C", "D"].contains(&tok) || tok.chars().all(|c| c.is_ascii_digit()) {
-            return tok.to_string();
-        }
-        break;
+    match u.split(|c: char| !c.is_alphanumeric()).find(|t| !t.is_empty()) {
+        Some(tok) if ["I", "II", "III", "IV", "V", "VI", "A", "B", "C", "D"].contains(&tok) || tok.chars().all(|c| c.is_ascii_digit()) => tok.to_string(),
+        _ => String::new(),
     }
-    String::new()
 }
 
 // ---------------------------------------------------------------- scoring
@@ -401,7 +403,7 @@ fn score(gt: &Value, records: &Value) -> Score {
     let mut used: HashSet<usize> = HashSet::new();
     for doc in gt["docs"].as_array().into_iter().flatten() {
         let files: HashSet<String> =
-            doc["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| f.trim_end_matches(".jpg").to_string()).collect();
+            doc["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| f.trim_end_matches(".jpg").trim_end_matches(".pdf").to_string()).collect();
         let srcs: HashSet<String> = sources
             .iter()
             .filter(|s| s["fileIds"].as_array().into_iter().flatten().any(|f| files.contains(f.as_str().unwrap_or(""))))
@@ -537,7 +539,7 @@ async fn main() {
             let have: HashSet<String> = rec["sources"].as_array().into_iter().flatten()
                 .flat_map(|s| s["fileIds"].as_array().cloned().unwrap_or_default()).filter_map(|f| f.as_str().map(String::from)).collect();
             let docs: Vec<Value> = gt["docs"].as_array().unwrap().iter()
-                .filter(|d| d["files"].as_array().unwrap().iter().any(|f| have.contains(f.as_str().unwrap().trim_end_matches(".jpg")))).cloned().collect();
+                .filter(|d| d["files"].as_array().unwrap().iter().any(|f| have.contains(f.as_str().unwrap().trim_end_matches(".jpg").trim_end_matches(".pdf")))).cloned().collect();
             let sc = score(&json!({"docs": docs}), &rec);
             let mut row: Value = serde_json::from_slice(&std::fs::read(d.join("row.json")).unwrap()).unwrap();
             for (k, v) in [("matched", json!(sc.matched)), ("gt", json!(sc.gt)), ("extra", json!(sc.extra)), ("questions", json!(sc.found)),
@@ -570,6 +572,10 @@ async fn main() {
         panic!("unknown --config {cfg_name}");
     }
     let a = args();
+    let forced = arg("--force-escalate", "");
+    if !forced.is_empty() {
+        map.insert("BELUGA_FORCE_ESCALATE".into(), forced);
+    }
     for (i, x) in a.iter().enumerate() {
         if x == "--set-env" {
             if let Some((k, v)) = a.get(i + 1).and_then(|s| s.split_once('=')) {
@@ -582,6 +588,7 @@ async fn main() {
         map.contains_key("DEEPSEEK_API_KEY"));
     let names: Vec<&str> = match set.as_str() {
         "fixtures" => vec!["de1_p1.jpg", "de1_p2.jpg", "de1_p3.jpg", "phieu.jpg"],
+        "de1" => vec!["de1_p1.jpg", "de1_p2.jpg", "de1_p3.jpg"],
         "pdf" => vec!["de2.pdf"],
         _ => vec!["de1_p1.jpg", "de1_p2.jpg", "de1_p3.jpg", "phieu.jpg", "hard_math.jpg", "hard_2col.jpg", "hard_table.jpg", "hard_chem.jpg"],
     };
@@ -644,7 +651,17 @@ async fn main() {
         let errs = beluga_server::study::ingest::validate_knowledge(&k);
         let topics: usize = k["curriculum"].as_array().into_iter().flatten().map(|c| c["topics"].as_array().map(|t| t.len()).unwrap_or(0)).sum();
         let cost = last["costUsd"].as_f64().unwrap_or(0.0);
+        let notes: Vec<&str> = log.iter().filter_map(|e| e["ev"]["note"].as_str()).collect();
+        let escalated = notes.iter().filter(|n| n.contains(" đọc lại)")).count();
+        let merge_fallback = notes.iter().any(|n| n.contains("Model gộp lỗi"));
+        let debug_dir = data.join("folders/bench/ingest/debug");
+        let rejected = |tag: &str| {
+            std::fs::read_dir(&debug_dir).map(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(tag)).count()).unwrap_or(0)
+        };
+        let (merge_rejected, page_rejected) = (rejected("merge"), rejected("extract"));
         let row = json!({
+            "escalated": escalated, "pages": names.len(), "mergeFallback": merge_fallback, "mergeRejected": merge_rejected,
+            "pageRejected": page_rejected,
             "config": cfg_name, "run": run, "totalS": (total * 10.0).round() / 10.0, "readS": (read * 10.0).round() / 10.0,
             "mergeS": ((total - read) * 10.0).round() / 10.0, "costUsd": cost,
             "questions": sc.found, "gt": sc.gt, "matched": sc.matched, "extra": sc.extra,
@@ -653,9 +670,9 @@ async fn main() {
             "topics": topics, "structures": k["structures"].as_array().map(|a| a.len()).unwrap_or(0), "knowledgeErrors": errs.len(),
         });
         println!(
-            "{cfg_name} run {run}: total {:.1}s (read {:.1}s, merge {:.1}s) ${cost:.4} | q {} matched {}/{} extra {} | kind {}% math {}/{} vi {}/{} (diacritics {}) | topics {} structures {} kerr {}",
+            "{cfg_name} run {run}: total {:.1}s (read {:.1}s, merge {:.1}s) ${cost:.4} | q {} matched {}/{} extra {} | kind {}% math {}/{} vi {}/{} (diacritics {}) | topics {} structures {} kerr {} | escalated {escalated}/{} merge-rejected {merge_rejected} fallback {merge_fallback} page-rejected {page_rejected}",
             total, read, total - read, sc.found, sc.matched, sc.gt, sc.extra, pct(sc.kind_ok, sc.matched), sc.math_ok, sc.math_total,
-            sc.vi_ok, sc.vi_total, sc.vi_diacritics, topics, row["structures"], errs.len()
+            sc.vi_ok, sc.vi_total, sc.vi_diacritics, topics, row["structures"], errs.len(), names.len()
         );
         let dir = data.parent().unwrap().to_path_buf();
         let _ = std::fs::create_dir_all(&dir);
