@@ -547,6 +547,7 @@ impl Reader {
         req.schema = Some(("exam_page".into(), page_schema()));
         req.timeout = Some(std::time::Duration::from_secs(self.opts.timeout_secs));
         req.temperature = Some(if fresh { 0.4 } else { 0.0 });
+        req.debug_dir = self.cache_dir.parent().map(|p| p.join("debug"));
         let policy = RetryPolicy { retries: self.opts.retries, base_ms: self.opts.retry_base_ms };
         let reply = call_json(self.llm.as_ref(), req, policy, &self.ctx.spent, self.cancel.clone(), &|v: &Value| parse_page(v).map(|_| ())).await?;
         let out = parse_page(&reply.value).map_err(CallError::Failed)?;

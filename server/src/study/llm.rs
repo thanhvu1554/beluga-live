@@ -48,6 +48,9 @@ pub struct LlmRequest {
     pub timeout: Option<Duration>,
     /// Sampling temperature; only sent without reasoning (Anthropic needs 1 when thinking).
     pub temperature: Option<f32>,
+    /// Where `call_json` writes the full text of a reply it rejects (`None`: not at all). Debug files
+    /// only; never stdout, never the protocol.
+    pub debug_dir: Option<std::path::PathBuf>,
 }
 
 impl LlmRequest {
@@ -62,6 +65,7 @@ impl LlmRequest {
             max_tokens,
             timeout: None,
             temperature: None,
+            debug_dir: None,
         }
     }
 

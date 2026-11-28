@@ -908,6 +908,7 @@ async fn run_inner(
         req.schema = Some(("curriculum".into(), merge::merge_schema()));
         req.timeout = Some(std::time::Duration::from_secs(opts.merge_timeout_secs));
         req.temperature = Some(0.0);
+        req.debug_dir = Some(ingest_dir.join("debug"));
         let policy = RetryPolicy { retries: opts.retries.max(1), base_ms: opts.retry_base_ms };
         let open_ref = &open;
         match call_json(llm.as_ref(), req, policy, &ctx.spent, cancel.clone(), &|v: &Value| merge::check_merge(v, open_ref)).await {
