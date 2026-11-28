@@ -145,6 +145,10 @@ struct ChatScreen: View {
                     .transition(.opacity)
             }
         }
+        // While the drawer is out, what sits behind it (greeting, cards, transcript) is not there for VoiceOver or the
+        // accessibility queries either: the outer `accessibilityHidden` on the stack does not reach into the UIKit
+        // navigation controller, and a card behind the drawer was reachable as if it were a row of the drawer.
+        .accessibilityHidden(controller.drawerOpen)
         // Home and transcript cross-fade here, on the content only (never on the navigation bar's items).
         .animation(Motion.smooth, value: isEmpty)
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -166,6 +170,7 @@ struct ChatScreen: View {
                     .padding(.horizontal, Space.m)
             }
             .padding(.bottom, Space.s)
+            .accessibilityHidden(controller.drawerOpen)
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { composerTop = $0 }
         }
         .onChange(of: webBottom - composerTop) { _, covered in

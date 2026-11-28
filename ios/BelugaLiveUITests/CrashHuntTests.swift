@@ -164,10 +164,10 @@ final class CrashHuntTests: XCTestCase {
         pause(1)
         tap("Sửa thư mục")
         pause(1.2)
-        let about = field("folder.about")
-        // Caret at the end of the line, so the words are added after what is there.
-        about.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
-        pause(0.3)
+        // `field` focuses it with one tap in the empty part of the box: the caret lands at the end of the line. A
+        // second tap there 0.3 s later is a double tap, which selects the last word and the typing replaced it.
+        _ = field("folder.about")
+        pause(0.8)
         app.typeText(", mỗi tối 20 phút")
         pause(0.5)
         tap("Lưu")
@@ -192,7 +192,8 @@ final class CrashHuntTests: XCTestCase {
         alive("root home cards")
         tap("Thư mục và phiên")
         pause(1.5)
-        tapContaining("Tiếng Anh trên lớp")
+        // The drawer row (its about line): a home card behind the drawer names the same folder.
+        tapContaining("Anh 9 theo sách")
         pause(2)
         tap("Đoạn chat mới")
         pause(2.5)
