@@ -60,6 +60,8 @@ pub enum Cmd {
     Interrupt,
     Played(u64),
     Photo { request_id: Option<String>, jpeg: Vec<u8> },
+    /// `photo{requestId, error}`: the phone could not take the picture (PROTOCOL section 4).
+    PhotoFailed { request_id: Option<String>, reason: String },
     Audio { seq: u64, data: Vec<u8> },
     /// TTS was just switched off (already recorded in `Voice`): tell the phone once.
     TtsFailed,
@@ -395,6 +397,7 @@ impl Session {
             Cmd::Interrupt => self.interrupt(),
             Cmd::Played(seq) => self.played = self.played.max(seq),
             Cmd::Photo { request_id, jpeg } => self.photo(request_id, jpeg),
+            Cmd::PhotoFailed { request_id, reason } => self.photo_failed(request_id, &reason),
             Cmd::Audio { seq, data } => {
                 if seq >= self.audio_floor {
                     self.send(json!({
@@ -626,13 +629,14 @@ impl Session {
     /// utility model's correction first when it is configured and `settings.sttFix` is on.
     fn incoming(&mut self, text: String, files: Vec<String>, via: String, draft: bool, server_stt: bool) {
         let text = text.trim().to_string();
-        if text.is_empty() {
+        // A message of attachments only (the app's send button works with just a picture) is a turn.
+        if text.is_empty() && (draft || files.is_empty()) {
             if draft {
                 self.send(json!({"t": "heard", "text": "", "draft": true}));
             }
             return;
         }
-        let speech = server_stt || draft || via == "voice";
+        let speech = !text.is_empty() && (server_stt || draft || via == "voice");
         if speech && self.settings.stt_fix && self.deps.util.available() {
             self.spawn_fix(text, files, via, draft, server_stt);
             return;
@@ -675,7 +679,7 @@ impl Session {
             return;
         }
         // A waiting `listen` (general MCP) gets the utterance instead of the tutor.
-        if let Some(l) = self.listener.take() {
+        if let Some(l) = (!text.is_empty()).then(|| self.listener.take()).flatten() {
             match l.send(text) {
                 Ok(()) => return,
                 Err(back) => text = back, // the listener gave up (timeout): normal turn
@@ -687,6 +691,9 @@ impl Session {
                 Some(m) => metas.push(m),
                 None => self.send(notice("bad_file", "Không tìm thấy tệp đính kèm (cần tải lên qua /upload trước).")),
             }
+        }
+        if text.is_empty() && metas.is_empty() {
+            return; // only files the server does not know: nothing to say to the tutor
         }
         self.pending.push_back(UserMsg { text, files: metas, via, kickoff: false });
         self.try_start_turn();
@@ -1186,12 +1193,28 @@ impl Session {
         let _ = std::fs::write(dir.join(format!("{ms}.jpg")), jpeg);
     }
 
+    /// Is `request_id` the capture the tutor is waiting for?
+    fn is_pending_capture(&self, request_id: &Option<String>) -> bool {
+        matches!((request_id, &self.capture), (Some(r), Some(p)) if *r == p.request_id)
+    }
+
+    /// The phone answered `capture_request` with `photo{requestId, error}`: the tool call ends at
+    /// once with a plain-text error, so the tutor says it cannot see instead of waiting out the
+    /// timeout (or reading a picture of text as the student's work).
+    fn photo_failed(&mut self, request_id: Option<String>, reason: &str) {
+        let reason = clean_reason(reason);
+        if !self.is_pending_capture(&request_id) {
+            tracing::info!("photo error without a waiting capture ({reason})");
+            return;
+        }
+        let p = self.capture.take().unwrap();
+        let _ = p.reply.send(Err(photo_error_text(&reason)));
+        self.send(state_frame("thinking", None));
+    }
+
     fn photo(&mut self, request_id: Option<String>, jpeg: Vec<u8>) {
         self.save_photo(&jpeg);
-        let matches = match (&request_id, &self.capture) {
-            (Some(r), Some(p)) => *r == p.request_id,
-            _ => false,
-        };
+        let matches = self.is_pending_capture(&request_id);
         if matches {
             let p = self.capture.take().unwrap();
             let _ = p.reply.send(Ok(jpeg));
@@ -1201,6 +1224,20 @@ impl Session {
             self.latest_photo = Some(jpeg);
         }
     }
+}
+
+/// A short reason from the phone, safe to put in a tool result: one line, no control characters.
+fn clean_reason(s: &str) -> String {
+    let one: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let r: String = one.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
+    if r.is_empty() { "không rõ lý do".into() } else { r }
+}
+
+/// What the tutor reads when the phone could not take the picture.
+pub fn photo_error_text(reason: &str) -> String {
+    format!(
+        "Điện thoại không chụp được ảnh (lý do: {reason}). Cậu chưa nhìn thấy gì cả: nói thẳng với học sinh là tớ chưa nhìn được,          nhờ bạn ấy mở camera hoặc đính kèm ảnh vào tin nhắn. Không đoán nội dung và không gọi lại capture_photo cho tới khi bạn ấy nói đã sửa."
+    )
 }
 
 fn cut(s: &str, n: usize) -> String {

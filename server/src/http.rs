@@ -322,7 +322,9 @@ fn bearer(h: &HeaderMap) -> String {
 }
 
 async fn upload(State(st): State<Arc<AppState>>, Query(q): Query<UploadQuery>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if !st.deps.store.check_token(&bearer(&headers)) {
+    // Header like the app sends it; `?token=` as on every other HTTP route.
+    let token = q.token.clone().unwrap_or_else(|| bearer(&headers));
+    if !st.deps.store.check_token(&token) {
         return (StatusCode::UNAUTHORIZED, Json(json!({"error": "bad_pair"}))).into_response();
     }
     let mime = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -444,6 +446,14 @@ async fn ws_upgrade(State(st): State<Arc<AppState>>, ws: WebSocketUpgrade) -> Re
     ws.max_message_size(40 * 1024 * 1024).on_upgrade(move |s| handle_socket(st, s))
 }
 
+/// A folder id taken from a frame. A folder the phone made offline may still be named by its
+/// `clientId` (a queued edit, or a chat opened before the replay): that becomes the real id.
+/// Anything unknown is passed on unchanged and fails where it is used.
+fn folder_arg(st: &AppState, v: &Value, key: &str) -> Option<String> {
+    let id = v[key].as_str()?;
+    Some(st.deps.folders.resolve(id).unwrap_or_else(|| id.to_string()))
+}
+
 fn err_frame(code: &str, text: &str, fatal: bool) -> Value {
     json!({"t": "error", "code": code, "text": text, "fatal": fatal})
 }
@@ -557,7 +567,7 @@ async fn handle_socket(st: Arc<AppState>, socket: WebSocket) {
         last_seq: hello["lastSeq"].as_u64(),
         settings: hello.get("settings").cloned(),
         pair_token: new_token,
-        init: SessionInit { v: conn_v, folder_id: hello["folderId"].as_str().map(String::from), mode: None, kickoff: None },
+        init: SessionInit { v: conn_v, folder_id: folder_arg(&st, &hello, "folderId"), mode: None, kickoff: None },
     });
     drop(otx);
     st.set_active(conn, &sid);
@@ -617,14 +627,16 @@ async fn handle_socket(st: Arc<AppState>, socket: WebSocket) {
                         let jpeg = v["jpeg"]
                             .as_str()
                             .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok());
-                        match jpeg {
-                            Some(jpeg) => {
-                                let _ = session.send(Cmd::Photo {
-                                    request_id: v["requestId"].as_str().map(|s| s.to_string()),
-                                    jpeg,
-                                });
+                        let request_id = v["requestId"].as_str().map(|s| s.to_string());
+                        match (jpeg, v["error"].as_str()) {
+                            (Some(jpeg), _) => {
+                                let _ = session.send(Cmd::Photo { request_id, jpeg });
                             }
-                            None => reply(json!({"t": "notice", "code": "bad_photo", "text": "Ảnh không đọc được."})),
+                            // No picture and a reason: the phone could not take it (PROTOCOL section 4).
+                            (None, Some(reason)) => {
+                                let _ = session.send(Cmd::PhotoFailed { request_id, reason: reason.to_string() });
+                            }
+                            (None, None) => reply(json!({"t": "notice", "code": "bad_photo", "text": "Ảnh không đọc được."})),
                         }
                     }
                     "audio_start" => {
@@ -672,7 +684,7 @@ async fn handle_socket(st: Arc<AppState>, socket: WebSocket) {
                         reply(crate::memory::Memory::new(&st.deps.cfg.tutor_dir).progress());
                     }
                     "list_sessions" => {
-                        reply(sessions_frame(&st, v["folderId"].as_str()));
+                        reply(sessions_frame(&st, folder_arg(&st, &v, "folderId").as_deref()));
                     }
                     "list_folders" => reply(st.folders_frame()),
                     "create_folder" => {
@@ -690,16 +702,17 @@ async fn handle_socket(st: Arc<AppState>, socket: WebSocket) {
                         }
                     }
                     "rename_folder" | "update_folder" => {
-                        let id = v["id"].as_str().unwrap_or("");
-                        if !st.deps.folders.update(id, v["name"].as_str(), v["about"].as_str()) {
+                        let id = folder_arg(&st, &v, "id").unwrap_or_default();
+                        if !st.deps.folders.update(&id, v["name"].as_str(), v["about"].as_str()) {
                             reply(err_frame("no_folder", "Không sửa được folder.", false));
                         }
                         reply(st.folders_frame());
                     }
                     "delete_folder" => {
-                        let id = v["id"].as_str().unwrap_or("").to_string();
+                        let id = folder_arg(&st, &v, "id").unwrap_or_default();
                         let _ = st.deps.study.delete_folder_data(&id);
-                        if st.deps.folders.delete(&id) {
+                        let deleted = st.deps.folders.delete(&id);
+                        if deleted {
                             let inside: Vec<String> = st.deps.store.list_sessions().into_iter().filter(|m| m.folder_id.as_deref() == Some(id.as_str())).map(|m| m.session_id).collect();
                             for sid2 in inside {
                                 st.edit_session(&sid2, |m| m.folder_id = None).await;
@@ -708,9 +721,13 @@ async fn handle_socket(st: Arc<AppState>, socket: WebSocket) {
                             reply(err_frame("no_folder", "Không tìm thấy folder.", false));
                         }
                         reply(st.folders_frame());
+                        if deleted {
+                            // Its sessions are outside every folder now.
+                            reply(sessions_frame(&st, None));
+                        }
                     }
                     "move_session" => {
-                        let target = v["folderId"].as_str().map(String::from);
+                        let target = folder_arg(&st, &v, "folderId");
                         if target.as_ref().map(|f| st.deps.folders.get(f).is_none()).unwrap_or(false) {
                             reply(err_frame("no_folder", "Không tìm thấy folder.", false));
                             continue;
@@ -720,6 +737,7 @@ async fn handle_socket(st: Arc<AppState>, socket: WebSocket) {
                             reply(err_frame("no_session", "Không tìm thấy phiên đó.", false));
                         }
                         reply(sessions_frame(&st, None));
+                        reply(st.folders_frame()); // the folders' session counts moved
                     }
                     "rename_session" => {
                         let id = v["sessionId"].as_str().unwrap_or("").to_string();
@@ -741,10 +759,12 @@ async fn handle_socket(st: Arc<AppState>, socket: WebSocket) {
                             reply(err_frame("no_session", "Không tìm thấy phiên đó.", false));
                         }
                         reply(sessions_frame(&st, None));
+                        reply(st.folders_frame()); // the folders' session counts moved
                     }
                     "new_session" => {
                         let kickoff = v["kickoff"].as_str().filter(|k| *k == "review_quiz").map(String::from);
-                        let folder_ok = v["folderId"].as_str().map(|f| st.deps.folders.get(f).is_some()).unwrap_or(false);
+                        let folder = folder_arg(&st, &v, "folderId");
+                        let folder_ok = folder.as_deref().map(|f| st.deps.folders.get(f).is_some()).unwrap_or(false);
                         if kickoff.is_some() && !folder_ok {
                             // The review quiz always belongs to one folder (PROTOCOL section 18).
                             reply(err_frame("no_folder", "Ôn nhanh cần chọn một folder.", false));
@@ -758,7 +778,7 @@ async fn handle_socket(st: Arc<AppState>, socket: WebSocket) {
                         let mode = v["mode"].as_str().filter(|m| *m == "chat" || *m == "live").map(String::from);
                         let init = SessionInit {
                             v: conn_v,
-                            folder_id: v["folderId"].as_str().map(String::from),
+                            folder_id: folder,
                             mode,
                             kickoff,
                         };
@@ -774,11 +794,11 @@ async fn handle_socket(st: Arc<AppState>, socket: WebSocket) {
                         let (st2, r) = (st.clone(), reply.clone());
                         let local = v["localTime"].as_str().unwrap_or("").to_string();
                         let name = v["name"].as_str().map(String::from).filter(|n| !n.trim().is_empty());
-                        let folder = v["folderId"].as_str().map(String::from);
+                        let folder = folder_arg(&st, &v, "folderId");
                         tokio::spawn(async move { r(crate::greeting::greeting(&st2.deps, &st2.greeting, &local, name.as_deref(), folder.as_deref()).await) });
                     }
                     "get_home" => {
-                        let folder = v["folderId"].as_str().filter(|f| !f.is_empty()).map(String::from);
+                        let folder = folder_arg(&st, &v, "folderId").filter(|f| !f.is_empty());
                         let h = crate::home::home_frame(&st.deps, folder.as_deref());
                         if h["t"] == "home" {
                             *home_scope.lock().unwrap() = Some(folder);

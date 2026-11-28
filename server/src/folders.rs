@@ -171,6 +171,14 @@ impl Folders {
         self.read().into_iter().find(|f| f.id == id)
     }
 
+    /// The real id of a folder named by its id or by the `clientId` the phone gave it when it made
+    /// the folder offline (a queued edit or a chat opened before the replay got its real id).
+    pub fn resolve(&self, id: &str) -> Option<String> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let v = self.read();
+        v.iter().find(|f| f.id == id).or_else(|| v.iter().find(|f| f.client_id.as_deref() == Some(id))).map(|f| f.id.clone())
+    }
+
     /// v2 create: the user picked the subject.
     pub fn create(&self, name: &str, subject: &str) -> Result<FolderMeta, String> {
         self.create_v3(name, "", Some(subject), None).map(|(f, _)| f)
@@ -478,6 +486,9 @@ mod tests {
         let k = f.knowledge(&b.id).unwrap();
         assert_eq!(curriculum_topics(&k), vec![("c1.t1".to_string(), "Rút gọn".to_string(), "Căn".to_string())]);
         assert_eq!(curriculum_terms(&k, 5), vec!["Rút gọn", "Căn"]);
+        assert_eq!(f.resolve(&a.id).as_deref(), Some(a.id.as_str()));
+        assert_eq!(f.resolve("c-1").as_deref(), Some(a.id.as_str()), "a clientId names its folder too");
+        assert_eq!(f.resolve("nope"), None);
         assert!(f.delete(&b.id));
         assert!(!f.dir(&b.id).exists());
         assert!(!f.delete(&b.id));

@@ -105,6 +105,7 @@ Mỗi frame là một JSON có `t`. Sự kiện bài giảng có `seq` tăng d�
 | `audio_end` | — | Server nhận dạng rồi tự coi như `user_text`. |
 | `interrupt` | — | Ngắt lời: dừng lượt đang chạy, bỏ phần chưa phát. |
 | `photo` | `requestId?, jpeg (base64), w, h` | Trả lời `capture_request`, hoặc chụp tay (không có `requestId`). |
+| `photo` (không chụp được) | `requestId, error:"<lý do ngắn>"` | Máy không chụp được (camera không dùng được khi ở nền/PiP, thiếu quyền, session bị gián đoạn). **Không có `jpeg`.** Tool `capture_photo` kết thúc ngay bằng lỗi dạng chữ cho Claude (gia sư nói thẳng là chưa nhìn được), không chờ 8 giây và không coi là ảnh. Xem "Ghi chú triển khai server (v3)". |
 | `played` | `seq` | Đã phát tới sự kiện này (server dùng khi ngắt lời và khi nối lại). |
 | `list_sessions` / `open_session` | `sessionId` | Danh sách và mở lại phiên cũ. |
 
@@ -546,6 +547,25 @@ Bảng mục 5 đổi theo: `thinking` = quầng thở + nền êm; không còn 
 - `home.quick`: folder có mục đang yếu hoặc có kiến thức (tối đa 5 khi không có `folderId`). `home` chỉ được tự phát sau khi
   kết nối đó đã gửi `get_home` ít nhất một lần.
 - Clip câu chờ: id `short-1..3`, `long-1..2`, `vision-1`, `hello-1..2`.
+
+### Ghi chú triển khai server (đối chiếu với app v3, `docs/CONFORMANCE-v3.md`)
+
+- **`photo{requestId, error}`** (mục 4). Có `error` (chuỗi, kể cả rỗng) mà không có `jpeg` đọc được = máy báo không chụp được. Nếu `requestId` là
+  của lượt chụp đang chờ thì tool `capture_photo` (route theo phiên và route MCP chung) trả ngay `isError` với MỘT khối chữ, không bao giờ
+  khối ảnh: "Điện thoại không chụp được ảnh (lý do: …). Cậu chưa nhìn thấy gì cả: nói thẳng với học sinh … nhờ bạn ấy mở camera hoặc đính kèm ảnh …".
+  Lý do bị gột ký tự điều khiển, gộp khoảng trắng và cắt ở 120 ký tự; rỗng thì là "không rõ lý do". Server phát `state{thinking}` như khi nhận ảnh.
+  `requestId` không khớp lượt đang chờ (trễ, đã hết giờ, hoặc không có `requestId` vì chụp tay) thì bỏ qua, không `notice`. Khung vừa có `jpeg` đọc được
+  vừa có `error` thì lấy ảnh. Khung không có `jpeg` lẫn `error` (hoặc `jpeg` hỏng) vẫn là `notice{bad_photo}`. Đường cũ (ảnh chữ báo lý do) vẫn chạy như ảnh thường.
+- **`user_text` chỉ có tệp**: `text` rỗng cộng `files` không rỗng là một lượt hợp lệ (nút gửi của app bật khi chỉ có ảnh). `text` rỗng và không có `files`
+  (hoặc chỉ có `fileId` lạ) thì bỏ; `fileId` lạ vẫn báo `notice{bad_file}`.
+- **`/upload`** nhận token qua `Authorization: Bearer` (app dùng) hoặc `?token=` như mọi route HTTP khác.
+- **Tên folder làm offline**: mọi khung nhắc tới một folder (`hello.folderId`, `new_session.folderId`, `move_session.folderId`,
+  `update_folder`/`rename_folder`/`delete_folder.id`, `list_sessions.folderId`, `get_home.folderId`, `get_greeting.folderId`) nhận cả `clientId` mà máy đã đặt cho
+  folder khi `create_folder`; server đổi sang id thật (ví dụ `ready.folderId`, `home.folderId` trả id thật). Chỉ để chịu được hàng đợi offline phát lại
+  lệch thứ tự hoặc mở chat ngay trước khi phát lại; app vẫn nên chờ `folder_created` rồi mới dùng id thật.
+- **Đếm phiên trong folder**: `folders.items[].sessionCount` đổi khi `move_session`, `delete_session`, `delete_folder`, nên sau `move_session` và `delete_session`
+  server gửi `sessions` rồi `folders`; sau `delete_folder` gửi `folders` rồi `sessions` (các phiên trong folder đã thành "không folder"). App không phải hỏi lại.
+- **404 ở `/sync/*`** nghĩa là đã xóa (folder hoặc phiên không còn). Khung `sync{…}` vẫn nêu id vừa bị xóa (để máy biết bỏ bản sao); máy kéo thì nhận 404 và bỏ phần đó.
 
 ## 22. Cuộc gọi: đổ chuông và nhấc máy
 
