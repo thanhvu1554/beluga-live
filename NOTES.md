@@ -409,3 +409,22 @@ ngoài gói nhận `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_DEFA
 - `cargo test`: 104 unit + 4 test `v3_sync` + 9 test `v3_backup`, cùng mọi test cũ, đều xanh. S3 giả (axum cục bộ) tự kiểm lại chữ ký SigV4 bằng code riêng, giữ object trong RAM: khứ hồi giống từng byte, mã hóa, sai passphrase không đụng dữ liệu, multipart, bỏ qua khi không đổi, xóa daily cũ, sai secret bị 403, thiếu env thì tắt.
 - CLI chỉ thử nhánh tắt và nhánh endpoint không tới được (báo lỗi, dữ liệu giữ nguyên).
 - Chưa kiểm chứng: R2 thật (chưa có key; chưa chắc R2 chấp nhận đúng từng header, nhất là copy `x-amz-copy-source` và multipart); thời gian/RAM khi dữ liệu lớn trên VPS 1 CPU; app iOS chưa dùng các endpoint này.
+
+## Server v3: đối chiếu với app iOS v3, `photo{error}` (nhánh `v3-server`)
+
+Đối chiếu từng khung và từng route HTTP giữa `BelugaCore` (nhánh `v3-ios`, `3c7f0a2`) và server: bảng ở `docs/CONFORMANCE-v3.md` (74 dòng: 64 khớp, 8 đã sửa ở server, 3 app phải đổi).
+Test `server/tests/v3_app_session.rs` (13 test, giả: Claude giả, TTS giả, model tiện ích giả; không có app thật) phát lại một phiên như app thật: payload sao từ `ClientMessage.json`
+(hello v3 + ghép đôi, `get_home` ở gốc và trong folder, `create_folder` hai lần cùng `clientId`, `update_folder`, `kind` được phát lại sau khi model trả lời, `move_session`, `get_greeting{folderId}`,
+`voices` kèm `fillers` và tải từng clip, manifest → folder → session → profile → 304 → `sync` đúng id đổi, `get_backup`/`backup_now` khi chưa có khóa, phát lại hàng đợi offline theo thứ tự). Mọi khung server gửi
+đi qua `app_decode`, tái hiện điều kiện làm app bỏ khung/phần tử. Chưa chạy với app thật trên máy.
+
+**Lệch phía server đã sửa**: `user_text` chỉ có tệp bị bỏ im lặng (nút Gửi của app bật khi chỉ có ảnh); sau `move_session`/`delete_session` không có `folders` nên `sessionCount` ở ngăn kéo sai,
+sau `delete_folder` không có `sessions` nên danh sách phiên của app còn `folderId` cũ; `/upload` chỉ nhận Bearer; folder tạo offline gọi bằng `clientId` (`hello.folderId`, `new_session`, `move_session`,
+`update_folder`...) bị coi là lạ, nay server đổi sang id thật.
+
+**`photo{requestId, error}`** (đề xuất ở mục iOS "đợt thiết kế và chế độ gọi", nay server đã nhận): máy không chụp được (camera ở nền/PiP, thiếu quyền, session bị gián đoạn) gửi `error` thay cho ảnh chữ; tool
+`capture_photo` (route theo phiên và route MCP chung) trả ngay `isError` một khối chữ ("Điện thoại không chụp được ảnh (lý do: …) … chưa nhìn thấy gì … đính kèm ảnh"), `state{thinking}` như khi có ảnh,
+lý do bị cắt 120 ký tự một dòng; `requestId` không khớp lượt đang chờ thì bỏ qua; có cả `jpeg` và `error` thì lấy ảnh; đường cũ (ảnh chữ) vẫn chạy. Chỉ kiểm bằng test giả: app iOS chưa gửi khung này
+(việc app phải làm ở `docs/CONFORMANCE-v3.md` mục 5.2), và chưa thử với Claude thật xem lời nhắn trong kết quả tool có đủ để gia sư nói "tớ chưa nhìn được".
+
+**Việc app iOS còn nợ** (không sửa ở nhánh này): 404 ở `/sync/*` phải được hiểu là đã xóa (hiện xóa folder/phiên làm vòng đồng bộ báo lỗi sau 3 lần thử), gửi `photo{error}`, gán `folderId` cho `ingest` trong `folders.items[]`.

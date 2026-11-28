@@ -8,7 +8,7 @@ Cầu nối giữa app iPhone và Claude Code CLI trên máy này. Giao thức: 
 cd server
 cargo run -- --mock        # "Claude giả": phát kịch bản có sẵn, không tốn hạn mức
 cargo run                  # Claude Code thật (cần `claude` đã cài và đăng nhập)
-cargo test                 # 58 test đơn vị + 48 test tích hợp (WebSocket giả, Claude giả, GenVoice giả, memory, skill)
+cargo test                 # 120 test đơn vị + 120 test tích hợp (WebSocket giả, Claude giả, GenVoice giả, memory, skill)
 cargo build --release      # server\target\release\beluga-server.exe
 ..\scripts\start-server.ps1   # chạy bản release, in địa chỉ Tailscale; -Mock, -Build, -Port
 ```
