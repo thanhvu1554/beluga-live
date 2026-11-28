@@ -227,6 +227,8 @@ final class LiveController {
 
     // Wait clips (`LiveController+WaitClips.swift`, PROTOCOL section 21).
     @ObservationIgnored var waitClips = WaitClips()
+    /// The soft ting and the bed under the thinking glow (`LiveController+ThinkingSound.swift`).
+    @ObservationIgnored var thinkingBed = ThinkingBed()
     @ObservationIgnored var fillerFiles: [String: URL] = [:]
     @ObservationIgnored var fillerVoice: String?
     @ObservationIgnored var fillerTask: Task<Void, Never>?
@@ -742,6 +744,8 @@ final class LiveController {
     func openMic() -> Bool {
         guard connected || isMock else { return false }
         guard canListen() else { return false }
+        // The bed is gone before the microphone opens: it is never heard as the student's voice.
+        thinkingSound(.stop)
         if !isMock {
             guard audio?.startListening(lang: settings.lang, serverSTT: !needsDeviceSTT()) == true else {
                 showNotice(strings("notice.micUnavailable"))
@@ -800,7 +804,8 @@ final class LiveController {
         askPrompt = nil
         if callStage.prompt != nil { withAnimation(Motion.snappy) { callStage.prompt = nil } }
         pill.handle(.micClosed(sent: true))
-        cue(.send)
+        // The ting that opens the thinking sound is this moment's cue; the plain send note would sit on top of it.
+        if !thinkingSoundWanted { cue(.send) }
         waitClip(.thinkingStarted)
     }
 
@@ -863,6 +868,7 @@ final class LiveController {
         if !keepPath { path = [] }
         guard item.sessionId != sessionId else { return }
         audio?.stopSpeaking(); speakTask?.cancel()
+        thinkingSound(.stop)
         startFreshSession()
         sessionId = item.sessionId
         title = item.title
@@ -939,7 +945,10 @@ final class LiveController {
 
     private func tick() {
         let now = Date()
-        if mode == .live { run(waitClips.handle(.tick, now: now)) }
+        if mode == .live {
+            run(waitClips.handle(.tick, now: now))
+            tickThinkingSound(now)
+        }
         // Scenes hold their call phase still for the screenshot.
         if callPhase.isActive, options.scene == nil { tickCall(now) }
         if timeline.hasGap {

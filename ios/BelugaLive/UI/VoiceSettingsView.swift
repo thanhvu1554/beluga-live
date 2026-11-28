@@ -25,6 +25,9 @@ struct VoiceSettingsView: View {
                     .allowsHitTesting(false)
             }
         }
+        .overlay(alignment: .top) {
+            if controller.isMock, UserDefaults.standard.bool(forKey: "mockBedProbe") { ThinkingBedProbeText() }
+        }
         .onAppear { controller.requestVoices() }
         .onDisappear { controller.voicePreview.stop() }
     }

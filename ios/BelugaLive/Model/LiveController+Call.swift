@@ -225,6 +225,7 @@ extension LiveController {
         helloTask?.cancel(); helloTask = nil
         ringTask?.cancel(); ringTask = nil
         audio?.stopFiller(fade: false)
+        thinkingSound(.stop)
         if timeline.isSpeaking || pill.state == .thinking || pill.state == .tool { interrupt() }
         handsFreeActive = false
         Task { await closeMic(send: false) }
@@ -287,6 +288,7 @@ extension LiveController {
             // Paused, not finished: `appBecameActive` says the sentence again.
             speakTask?.cancel()
         }
+        thinkingSound(.stop)
         audio?.holdForBackground()
     }
 

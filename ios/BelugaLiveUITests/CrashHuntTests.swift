@@ -94,7 +94,7 @@ final class CrashHuntTests: XCTestCase {
     }
 
     func testSettingsAndVoices() {
-        launch(["-mockOffer", "1", "-mockAudioProbe", "1"])
+        launch(["-mockOffer", "1", "-mockAudioProbe", "1", "-mockBedProbe", "1"])
         tap("Cài đặt")
         pause(2)
         alive("settings open")
@@ -102,6 +102,21 @@ final class CrashHuntTests: XCTestCase {
         pause(2)
         let probe = app.descendants(matching: .any).matching(identifier: "audio.probe").firstMatch
         if probe.waitForExistence(timeout: 3) { print("HUNT AUDIOPROBE \(probe.label)") } else { print("HUNT AUDIOPROBE missing") }
+        // The thinking sound (PROTOCOL 21) on a real engine: a bed that is heard while it plays and gone after the fade.
+        let bed = app.descendants(matching: .any).matching(identifier: "bed.probe").firstMatch
+        XCTAssertTrue(bed.waitForExistence(timeout: 3), "the bed probe is on the screen")
+        let deadline = Date().addingTimeInterval(12)
+        while bed.exists, bed.label.hasSuffix("running"), Date() < deadline { pause(0.5) }
+        print("HUNT BEDPROBE \(bed.label)")
+        alive("thinking bed probe")
+        if bed.label.contains("engine ok") {
+            let numbers = bed.label.components(separatedBy: " ").compactMap(Double.init)
+            XCTAssertEqual(numbers.count, 2, "the probe reports two levels")
+            if numbers.count == 2 {
+                XCTAssertGreaterThan(numbers[0], 0.02, "the bed is audible on the engine's output meter while it plays")
+                XCTAssertLessThan(numbers[1], numbers[0] / 3, "and it has faded out after the 250 ms fade")
+            }
+        }
         // The mock plays the server's real ID3-tagged clip through the same download-check-cache-play path.
         tapContaining("Nghe thử giọng")
         pause(1.2)

@@ -362,6 +362,7 @@ extension LiveController {
         closeDrawer()
         path = []
         audio?.stopSpeaking(); speakTask?.cancel()
+        thinkingSound(.stop)
         sessionId = nil
         settings.lastSessionId = nil
         startFreshSession()

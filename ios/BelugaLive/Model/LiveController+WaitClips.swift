@@ -58,6 +58,12 @@ extension LiveController {
     func waitClip(_ input: WaitClipInput) {
         guard mode == .live || input != .thinkingStarted else { return }
         run(waitClips.handle(input, now: Date()))
+        switch input {
+        case .thinkingStarted: thinkingSound(.thinkingStarted)
+        case .turnEnded: thinkingSound(.turnEnded)
+        case .interrupted, .userSpoke: thinkingSound(.stop)
+        default: break
+        }
         // A photo sent just before the question makes it a turn "with a photo" (the vision line).
         if input == .thinkingStarted, let sent = photoSentAt, Date().timeIntervalSince(sent) < 30 {
             run(waitClips.handle(.photo, now: Date()))
@@ -76,6 +82,8 @@ extension LiveController {
     /// The first spoken line of the turn has its audio: it waits for a clip still talking (at most 2.5 s), and
     /// any clip left is faded out before the line starts.
     func holdForWaitClip() async {
+        // The bed fades over 250 ms from here, whether or not a clip still has a sentence to finish.
+        thinkingSound(.sayReady)
         guard let until = waitClips.sayReady(now: Date()) else {
             if fillerTask != nil { stopWaitClip() }
             return

@@ -163,6 +163,13 @@ final class AudioHub {
     /// Wait clips (PROTOCOL section 21) play on their own node: the tutor's voice and a clip never stop each other
     /// by accident, and a clip can fade out on its own.
     private var fillerNode = AVAudioPlayerNode()
+    /// The thinking bed (PROTOCOL section 21): a source node, attached once with the rest of the graph; its loop and
+    /// its gain live in `bed`, which outlives engine rebuilds (only the node is made again).
+    private var bedNode: AVAudioSourceNode?
+    private var bed: ThinkingBedRenderer?
+    /// A bed was started and nothing has ended it: level changes (a duck, a return) are only honoured then, so a
+    /// route change or an interruption that silenced it cannot be undone by a late "bring it back".
+    private var thinkingSoundOn = false
     private let ttsFormat = AVAudioFormat(standardFormatWithSampleRate: 22_050, channels: 1)!
     private let synth = AVSpeechSynthesizer()
     private var feeder: TTSFeeder?
@@ -253,6 +260,12 @@ final class AudioHub {
         engine.connect(earconNode, to: engine.mainMixerNode, format: Earcon.format)
         engine.connect(fileNode, to: engine.mainMixerNode, format: nil)
         engine.connect(fillerNode, to: engine.mainMixerNode, format: nil)
+        let renderer = bed ?? ThinkingBedRenderer(sampleRate: Earcon.format.sampleRate)
+        bed = renderer
+        let bedNode = ThinkingBedRenderer.makeNode(renderer, format: Earcon.format)
+        engine.attach(bedNode)
+        engine.connect(bedNode, to: engine.mainMixerNode, format: Earcon.format)
+        self.bedNode = bedNode
         Self.installOutputTap(engine.mainMixerNode, meter: outputLevel)
         if earcons.isEmpty { earcons = Earcon.renderAll() }
         installObservers()
@@ -280,6 +293,8 @@ final class AudioHub {
         fileNode = AVAudioPlayerNode()
         earconNode = AVAudioPlayerNode()
         fillerNode = AVAudioPlayerNode()
+        bedNode = nil
+        endThinkingSoundNow()
         configured = false
         hasInput = false
     }
@@ -290,6 +305,7 @@ final class AudioHub {
         guard configured else { return }
         suspended = true
         stopSpeaking()
+        endThinkingSoundNow()
         endListeningNow()
         if engine.isRunning { engine.stop() }
         deactivateSession()
@@ -311,6 +327,7 @@ final class AudioHub {
         backgroundHold = true
         guard configured else { return }
         stopSpeaking()
+        endThinkingSoundNow()
         if engine.isRunning { engine.stop() }
         deactivateSession()
         Diagnostics.log("audio: held for background")
@@ -349,6 +366,7 @@ final class AudioHub {
         guard !suspended, !backgroundHold else { return }
         // The engine stopped itself; a player waiting for completion may never get it.
         stopSpeaking()
+        endThinkingSoundNow()
         let wasListening = listening
         if wasListening { engine.inputNode.removeTap(onBus: 0) }
         guard ensureRunning() else { return }
@@ -362,6 +380,7 @@ final class AudioHub {
         Diagnostics.log("audio: interruption \(began ? "began" : "ended")")
         if began {
             stopSpeaking()
+            endThinkingSoundNow()
         } else if configured, !suspended, !backgroundHold {
             // Only Live and the call restart the engine; in chat it was suspended and stays off.
             ensureRunning()
@@ -639,6 +658,35 @@ final class AudioHub {
 
     /// Latest partial transcription (for captions).
     var partialTranscript: String { transcript }
+
+    // MARK: Thinking sound
+
+    /// The tutor started thinking in Live or a call (never in chat: the caller checks). The bed rises over 0.6 s from
+    /// the quiet point of its breath, with the ting first when asked. Does nothing when the engine cannot run.
+    func startThinkingSound(ting: Bool) {
+        guard ensureRunning(), let bed else { return }
+        thinkingSoundOn = true
+        bed.begin(rise: ThinkingSound.riseSeconds)
+        if ting { play(.think) }
+    }
+
+    /// Fade or duck the bed to `gain` (0...1) over `seconds`.
+    func setThinkingSound(gain: Double, over seconds: Double) {
+        guard thinkingSoundOn else { return }
+        bed?.set(target: gain, seconds: seconds)
+    }
+
+    /// Silence now, without a click (a 20 ms glide): interrupt, the owner speaks, hang up, leaving Live.
+    func stopThinkingSound() {
+        thinkingSoundOn = false
+        bed?.silence()
+    }
+
+    /// The engine stopped or is about to: the bed is gone, and starts from nothing if it ever runs again.
+    private func endThinkingSoundNow() {
+        thinkingSoundOn = false
+        bed?.reset()
+    }
 
     // MARK: Earcons
 

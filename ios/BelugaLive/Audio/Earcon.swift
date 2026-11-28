@@ -1,5 +1,6 @@
 import AVFoundation
 import UIKit
+import BelugaCore
 
 /// Short, low, quiet tones synthesized at launch (no audio files).
 enum Earcon: CaseIterable {
@@ -11,6 +12,7 @@ enum Earcon: CaseIterable {
     case shutter     // photo taken
     case ring        // a call is dialing: soft ring-back, repeated
     case connect     // the call connected: a short rising pair
+    case think       // the tutor starts thinking in Live or a call: one soft bell (`ThinkingSound.renderTing`)
 
     static let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
 
@@ -25,6 +27,7 @@ enum Earcon: CaseIterable {
         case .shutter: return [(1200, 0, 0.025, 0.05), (800, 0.03, 0.03, 0.04)]
         case .ring: return [(425, 0, 0.42, 0.05), (425, 0.5, 0.42, 0.05)]
         case .connect: return [(330, 0, 0.16, 0.08), (494, 0.09, 0.3, 0.07)]
+        case .think: return []
         }
     }
 
@@ -36,6 +39,7 @@ enum Earcon: CaseIterable {
 
     private func render() -> AVAudioPCMBuffer? {
         let sr = Self.format.sampleRate
+        if self == .think { return Self.buffer(ThinkingSound.renderTing(sampleRate: sr)) }
         let total = notes.map { $0.1 + $0.2 }.max() ?? 0.2
         let frames = AVAudioFrameCount(total * sr) + 1
         guard let buf = AVAudioPCMBuffer(pcmFormat: Self.format, frameCapacity: frames),
@@ -53,6 +57,16 @@ enum Earcon: CaseIterable {
                 ch[s0 + i] += Float(v * attack * decay) * gain
             }
         }
+        return buf
+    }
+
+    /// Mono samples as a buffer in the earcon format.
+    private static func buffer(_ samples: [Float]) -> AVAudioPCMBuffer? {
+        guard !samples.isEmpty,
+              let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+              let ch = buf.floatChannelData?[0] else { return nil }
+        buf.frameLength = AVAudioFrameCount(samples.count)
+        for i in 0..<samples.count { ch[i] = samples[i] }
         return buf
     }
 }
